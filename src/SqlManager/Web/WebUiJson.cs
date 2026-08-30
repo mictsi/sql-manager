@@ -1,0 +1,167 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace SqlManager;
+
+/// <summary>
+/// Reads request bodies into <see cref="CommandOptions"/> and writes the same result envelope the
+/// CLI's <c>--json</c> mode produces, so both surfaces stay interchangeable.
+/// </summary>
+internal static class WebUiJson
+{
+    private static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        WriteIndented = false
+    };
+
+    public static string SerializeResult(OperationResult result, object? data)
+        => JsonSerializer.Serialize(
+            new
+            {
+                success = result.Succeeded,
+                exitCode = result.ExitCode,
+                message = result.Message,
+                details = result.Details,
+                data
+            },
+            SerializerOptions);
+
+    public static JsonElement ParseBody(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return default;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            return document.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            throw new UserInputException("Request body was not valid JSON.");
+        }
+    }
+
+    public static string? GetString(JsonElement body, string name)
+    {
+        if (!TryGetProperty(body, name, out var property))
+        {
+            return null;
+        }
+
+        var value = property.ValueKind switch
+        {
+            JsonValueKind.String => property.GetString(),
+            JsonValueKind.Number => property.ToString(),
+            JsonValueKind.True => "true",
+            JsonValueKind.False => "false",
+            _ => null
+        };
+
+        return string.IsNullOrWhiteSpace(value) ? null : value;
+    }
+
+    public static int? GetInt(JsonElement body, string name)
+    {
+        if (!TryGetProperty(body, name, out var property))
+        {
+            return null;
+        }
+
+        return property.ValueKind switch
+        {
+            JsonValueKind.Number when property.TryGetInt32(out var number) => number,
+            JsonValueKind.String when int.TryParse(property.GetString(), out var parsed) => parsed,
+            _ => null
+        };
+    }
+
+    public static bool? GetBool(JsonElement body, string name)
+    {
+        if (!TryGetProperty(body, name, out var property))
+        {
+            return null;
+        }
+
+        return property.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.String when bool.TryParse(property.GetString(), out var parsed) => parsed,
+            _ => null
+        };
+    }
+
+    public static IReadOnlyList<string> GetStringList(JsonElement body, string name)
+    {
+        if (!TryGetProperty(body, name, out var property))
+        {
+            return Array.Empty<string>();
+        }
+
+        if (property.ValueKind == JsonValueKind.String)
+        {
+            return property.GetString()!
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        }
+
+        if (property.ValueKind != JsonValueKind.Array)
+        {
+            return Array.Empty<string>();
+        }
+
+        return property.EnumerateArray()
+            .Where(element => element.ValueKind == JsonValueKind.String)
+            .Select(element => element.GetString()!)
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Select(value => value.Trim())
+            .ToList();
+    }
+
+    /// <summary>
+    /// Reads the role matrix as <c>[{ databaseName, roles: [] }]</c>. An empty role list revokes
+    /// the user from that database, matching <c>set-user-access</c> on the CLI.
+    /// </summary>
+    public static IReadOnlyList<DatabaseRoleAssignment> GetRoleAssignments(JsonElement body, string name)
+    {
+        if (!TryGetProperty(body, name, out var property) || property.ValueKind != JsonValueKind.Array)
+        {
+            return Array.Empty<DatabaseRoleAssignment>();
+        }
+
+        var assignments = new List<DatabaseRoleAssignment>();
+        foreach (var element in property.EnumerateArray())
+        {
+            if (element.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            var databaseName = GetString(element, "databaseName");
+            if (string.IsNullOrWhiteSpace(databaseName))
+            {
+                throw new UserInputException("Each access assignment requires a databaseName.");
+            }
+
+            assignments.Add(new DatabaseRoleAssignment(
+                databaseName,
+                GetStringList(element, "roles").Distinct(StringComparer.OrdinalIgnoreCase).ToList()));
+        }
+
+        return assignments;
+    }
+
+    private static bool TryGetProperty(JsonElement body, string name, out JsonElement property)
+    {
+        property = default;
+        if (body.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        return body.TryGetProperty(name, out property) && property.ValueKind != JsonValueKind.Null;
+    }
+}

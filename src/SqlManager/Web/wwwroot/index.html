@@ -1,0 +1,731 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SQL Manager</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0f1419; --panel: #171d25; --panel-2: #1e2530; --line: #2b3440;
+    --text: #dfe6ee; --muted: #8b98a8; --accent: #4aa3df; --accent-2: #2b7fb8;
+    --ok: #5bc98a; --warn: #e0b341; --err: #e5635f; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+           padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 15px; margin: 0; letter-spacing: .3px; }
+  header h1 span { color: var(--accent); }
+  .grow { flex: 1; }
+  .pill { font: 12px var(--mono); color: var(--muted); background: var(--panel-2);
+          border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; }
+  .pill.on { color: var(--ok); border-color: #2f5d45; }
+  .pill.off { color: var(--warn); border-color: #5d5130; }
+  nav { display: flex; gap: 4px; padding: 8px 16px 0; background: var(--panel);
+        border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  nav button { background: none; border: 1px solid transparent; border-bottom: none; color: var(--muted);
+               padding: 7px 14px; border-radius: 6px 6px 0 0; cursor: pointer; font-size: 13px; }
+  nav button:hover { color: var(--text); }
+  nav button.active { background: var(--bg); border-color: var(--line); color: var(--accent); }
+  main { padding: 16px; max-width: 1400px; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+          padding: 14px 16px; margin-bottom: 14px; }
+  .card h2 { margin: 0 0 4px; font-size: 14px; color: var(--accent); }
+  .card p.hint { margin: 0 0 12px; color: var(--muted); font-size: 12px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 10px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+  input, select, textarea { background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+                            border-radius: 5px; padding: 7px 9px; font-size: 13px; font-family: inherit; min-width: 0; }
+  input:focus, select:focus, textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+  textarea { width: 100%; font-family: var(--mono); resize: vertical; min-height: 130px; }
+  .field { flex: 1 1 190px; }
+  .field.wide { flex: 1 1 100%; }
+  .check { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text); }
+  .check input { min-width: auto; }
+  button.act { background: var(--accent-2); color: #fff; border: 1px solid var(--accent);
+               border-radius: 5px; padding: 7px 14px; cursor: pointer; font-size: 13px; }
+  button.act:hover { background: var(--accent); }
+  button.act.ghost { background: transparent; color: var(--accent); }
+  button.act.ghost:hover { background: var(--panel-2); }
+  button.act.danger { background: #7d3330; border-color: var(--err); }
+  button.act.danger:hover { background: var(--err); }
+  button.act:disabled { opacity: .5; cursor: not-allowed; }
+  .tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { background: var(--panel-2); color: var(--muted); font-weight: 600; font-size: 12px;
+       text-transform: uppercase; letter-spacing: .4px; }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: var(--panel-2); }
+  td.actions { display: flex; gap: 5px; }
+  td.actions button { font-size: 12px; padding: 4px 9px; }
+  .tag { font: 11px var(--mono); background: var(--panel-2); border: 1px solid var(--line);
+         border-radius: 4px; padding: 1px 6px; color: var(--accent); }
+  #log { position: fixed; right: 16px; bottom: 16px; width: min(430px, calc(100vw - 32px));
+         display: flex; flex-direction: column; gap: 8px; z-index: 50; }
+  .toast { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--muted);
+           border-radius: 6px; padding: 10px 12px; box-shadow: 0 6px 22px rgba(0,0,0,.45); }
+  .toast.ok { border-left-color: var(--ok); }
+  .toast.err { border-left-color: var(--err); }
+  .toast strong { display: block; font-size: 13px; margin-bottom: 2px; }
+  .toast ul { margin: 5px 0 0; padding-left: 16px; color: var(--muted); font-size: 12px; }
+  .toast .close { float: right; cursor: pointer; color: var(--muted); border: none; background: none; font-size: 15px; }
+  .empty { color: var(--muted); font-size: 13px; padding: 10px 2px; }
+  .banner { border: 1px solid #5d5130; border-left: 3px solid var(--warn); background: #241f10;
+            border-radius: 6px; padding: 10px 12px; margin-bottom: 12px; font-size: 13px; }
+  .banner strong { color: var(--warn); }
+  code { font: 12px var(--mono); background: var(--panel-2); border: 1px solid var(--line);
+         border-radius: 4px; padding: 1px 5px; }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line);
+           border-radius: 10px; padding: 0; width: min(760px, calc(100vw - 32px)); }
+  dialog::backdrop { background: rgba(0,0,0,.6); }
+  dialog .head { padding: 13px 16px; border-bottom: 1px solid var(--line); font-size: 14px; color: var(--accent); }
+  dialog .body { padding: 16px; max-height: 65vh; overflow-y: auto; }
+  dialog .foot { padding: 12px 16px; border-top: 1px solid var(--line); display: flex; gap: 8px; justify-content: flex-end; }
+  .accessrow { display: flex; gap: 8px; margin-bottom: 7px; align-items: center; }
+  .accessrow input { flex: 1; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>SQL <span>Manager</span></h1>
+  <span class="pill" id="configPath">config</span>
+  <span class="pill" id="lockState">config: plaintext</span>
+  <span class="grow"></span>
+  <div>
+    <label for="adminPassword">Admin password (session only)</label>
+    <input type="password" id="adminPassword" placeholder="sent with each request" autocomplete="off">
+  </div>
+  <button class="act ghost" id="refreshBtn">Refresh</button>
+  <button class="act danger" id="shutdownBtn">Shut down</button>
+</header>
+
+<nav>
+  <button data-tab="connections" class="active">Connections</button>
+  <button data-tab="databases">Databases</button>
+  <button data-tab="users">Users</button>
+  <button data-tab="query">Query</button>
+  <button data-tab="config">Config</button>
+</nav>
+
+<main>
+  <section class="panel active" id="tab-connections">
+    <div class="card">
+      <h2>Connections</h2>
+      <p class="hint">The selected connection is used whenever a request omits an explicit server.</p>
+      <div class="row"><button class="act" id="addServerBtn">Add connection</button></div>
+      <div id="serverTable"></div>
+    </div>
+  </section>
+
+  <section class="panel" id="tab-databases">
+    <div class="card">
+      <h2>Inspect</h2>
+      <p class="hint">Runs against the selected connection using the admin password above.</p>
+      <div class="row">
+        <button class="act" data-post="/api/databases" data-render="list">List databases</button>
+        <button class="act" data-post="/api/databases/sizes" data-render="table">Database sizes</button>
+        <button class="act" data-post="/api/databases/connections" data-render="table">Active sessions</button>
+      </div>
+      <div class="row">
+        <div class="field"><label>Database</label><input id="tablesDb" placeholder="database name"></div>
+        <div class="field"><label>Max rows</label><input id="tablesMax" type="number" placeholder="default"></div>
+        <button class="act" id="showTablesBtn">List tables</button>
+      </div>
+      <div id="dbResult"></div>
+    </div>
+    <div class="card" id="databaseForms"></div>
+  </section>
+
+  <section class="panel" id="tab-users">
+    <div class="card">
+      <h2>Users</h2>
+      <div class="row">
+        <div class="field"><label>Database</label><input id="usersDb" placeholder="database name"></div>
+        <button class="act" id="showUsersBtn">Show users</button>
+      </div>
+      <div id="userResult"></div>
+    </div>
+    <div class="card" id="userForms"></div>
+  </section>
+
+  <section class="panel" id="tab-query">
+    <div class="card">
+      <h2>Query console</h2>
+      <p class="hint">Ctrl+Enter runs the statement. Results are capped by max rows.</p>
+      <div class="row">
+        <div class="field"><label>Database</label><input id="queryDb" placeholder="database name"></div>
+        <div class="field"><label>Max rows</label><input id="queryMax" type="number" placeholder="default"></div>
+        <button class="act" id="runQueryBtn">Run</button>
+      </div>
+      <textarea id="queryText" placeholder="SELECT 1;" spellcheck="false"></textarea>
+      <div id="queryResult" style="margin-top:12px"></div>
+    </div>
+  </section>
+
+  <section class="panel" id="tab-config">
+    <div class="card">
+      <h2>Session</h2>
+      <p class="hint">An encrypted config must be unlocked before it can be written.</p>
+      <div id="lockBanner"></div>
+      <div class="row">
+        <div class="field"><label>Config encryption password</label><input type="password" id="unlockPassword" autocomplete="off"></div>
+        <button class="act" id="unlockBtn">Unlock</button>
+        <button class="act ghost" id="lockBtn">Lock</button>
+        <button class="act ghost" id="saveConfigBtn">Save config</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Terminal UI theme <span class="tag">terminal only</span></h2>
+      <p class="hint">Chooses the colour scheme for the terminal UI you get from <code>sql-manager</code> or
+        <code>sql-manager tui</code>. The choice is saved to the config, but this page does not use it,
+        so nothing here changes appearance.</p>
+      <div class="row">
+        <div class="field"><label>Theme</label><select id="themeSelect"></select></div>
+        <button class="act" id="setThemeBtn">Save theme</button>
+      </div>
+    </div>
+    <div class="card" id="configForms"></div>
+    <div class="card">
+      <h2>Trash bin</h2>
+      <p class="hint">Removed connections, databases, and users are recoverable from here.</p>
+      <div id="trashTable"></div>
+    </div>
+  </section>
+</main>
+
+<div id="log"></div>
+<dialog id="modal">
+  <div class="head" id="modalTitle">Form</div>
+  <div class="body" id="modalBody"></div>
+  <div class="foot">
+    <button class="act ghost" id="modalCancel">Cancel</button>
+    <button class="act" id="modalSubmit">Save</button>
+  </div>
+</dialog>
+
+<script>
+(function () {
+  "use strict";
+
+  // The launch URL carries the session token once; stash it and strip it so the address bar
+  // (and anything that copies it) stops holding a live credential.
+  var params = new URLSearchParams(location.search);
+  var urlToken = params.get("token");
+  if (urlToken) {
+    sessionStorage.setItem("smToken", urlToken);
+    history.replaceState(null, "", location.pathname);
+  }
+  var TOKEN = sessionStorage.getItem("smToken") || "";
+
+  var state = { config: null, servers: [], themes: [], providers: [], trash: [] };
+
+  function $(id) { return document.getElementById(id); }
+
+  function el(tag, props, kids) {
+    var node = document.createElement(tag);
+    Object.keys(props || {}).forEach(function (key) {
+      if (key === "class") { node.className = props[key]; }
+      else if (key === "text") { node.textContent = props[key]; }
+      else if (key.slice(0, 2) === "on") { node.addEventListener(key.slice(2), props[key]); }
+      else if (props[key] !== null && props[key] !== undefined) { node.setAttribute(key, props[key]); }
+    });
+    (kids || []).forEach(function (kid) { if (kid) { node.appendChild(kid); } });
+    return node;
+  }
+
+  function toast(result, ok) {
+    var box = el("div", { class: "toast " + (ok ? "ok" : "err") }, [
+      el("button", { class: "close", text: "×", onclick: function (e) { e.target.parentNode.remove(); } }),
+      el("strong", { text: result.message || (ok ? "Done." : "Failed.") })
+    ]);
+    if (result.details && result.details.length) {
+      box.appendChild(el("ul", {}, result.details.map(function (d) { return el("li", { text: d }); })));
+    }
+    $("log").appendChild(box);
+    setTimeout(function () { box.remove(); }, ok ? 6000 : 12000);
+  }
+
+  // Every call funnels through here so the token header and error reporting stay uniform.
+  async function api(path, body) {
+    var response;
+    try {
+      response = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Auth-Token": TOKEN },
+        body: JSON.stringify(body || {})
+      });
+    } catch (err) {
+      toast({ message: "Could not reach the server. It may have shut down." }, false);
+      return null;
+    }
+    var payload = await response.json().catch(function () {
+      return { success: false, message: "Server returned a malformed response." };
+    });
+    toast(payload, payload.success);
+    return payload;
+  }
+
+  function adminPassword() { return $("adminPassword").value || null; }
+
+  // Server-scoped calls all need the admin password; nothing else is implied.
+  function scoped(extra) {
+    var body = { adminPassword: adminPassword() };
+    Object.keys(extra || {}).forEach(function (k) { body[k] = extra[k]; });
+    return body;
+  }
+
+  function renderTable(target, columns, rows, truncated) {
+    var host = $(target);
+    host.textContent = "";
+    if (!rows || !rows.length) {
+      host.appendChild(el("div", { class: "empty", text: "No rows returned." }));
+      return;
+    }
+    var head = el("tr", {}, columns.map(function (c) { return el("th", { text: c }); }));
+    var body = rows.map(function (row) {
+      return el("tr", {}, row.map(function (cell) { return el("td", { text: cell === null ? "" : String(cell) }); }));
+    });
+    host.appendChild(el("div", { class: "tablewrap" }, [
+      el("table", {}, [el("thead", {}, [head]), el("tbody", {}, body)])
+    ]));
+    if (truncated) {
+      host.appendChild(el("div", { class: "empty", text: "Output truncated at the row limit." }));
+    }
+  }
+
+  function renderResult(target, payload, mode) {
+    if (!payload || !payload.success || !payload.data) { return; }
+    if (mode === "list") {
+      renderTable(target, ["Database"], (payload.data.databases || []).map(function (d) { return [d]; }), false);
+      return;
+    }
+    renderTable(target, payload.data.columns || [], payload.data.rows || [], payload.data.truncated);
+  }
+
+  /* ---------- declarative forms ---------------------------------------- */
+
+  function field(spec) {
+    var input;
+    if (spec.type === "select") {
+      input = el("select", { id: "f_" + spec.name });
+      (typeof spec.options === "function" ? spec.options() : spec.options).forEach(function (opt) {
+        var value = typeof opt === "string" ? opt : opt.value;
+        var text = typeof opt === "string" ? opt : opt.label;
+        input.appendChild(el("option", { value: value, text: text }));
+      });
+    } else if (spec.type === "textarea") {
+      input = el("textarea", { id: "f_" + spec.name, placeholder: spec.placeholder || "" });
+    } else if (spec.type === "check") {
+      input = el("input", { id: "f_" + spec.name, type: "checkbox" });
+      return el("div", { class: "field" }, [el("label", { class: "check" }, [input, el("span", { text: spec.label })])]);
+    } else {
+      input = el("input", {
+        id: "f_" + spec.name,
+        type: spec.type === "password" ? "password" : spec.type === "number" ? "number" : "text",
+        placeholder: spec.placeholder || "",
+        autocomplete: "off"
+      });
+    }
+    if (spec.value !== undefined && spec.value !== null) { input.value = spec.value; }
+    return el("div", { class: "field" + (spec.wide ? " wide" : "") }, [
+      el("label", { for: "f_" + spec.name, text: spec.label }), input
+    ]);
+  }
+
+  // The role matrix mirrors `set-user-access`: an empty role list revokes that database.
+  function accessField(seed) {
+    var host = el("div", { class: "field wide" }, [el("label", { text: "Access (empty roles revoke that database)" })]);
+    var rows = el("div", {});
+    function addRow(database, roles) {
+      var dbInput = el("input", { placeholder: "database", value: database || "" });
+      var roleInput = el("input", { placeholder: "roles, comma separated", value: roles || "" });
+      var row = el("div", { class: "accessrow" }, [dbInput, roleInput,
+        el("button", { class: "act ghost", text: "−", onclick: function () { row.remove(); } })]);
+      row.dbInput = dbInput; row.roleInput = roleInput;
+      rows.appendChild(row);
+    }
+    (seed && seed.length ? seed : [["", ""]]).forEach(function (pair) { addRow(pair[0], pair[1]); });
+    host.appendChild(rows);
+    host.appendChild(el("button", { class: "act ghost", text: "Add database", onclick: function () { addRow("", ""); } }));
+    host.collect = function () {
+      return Array.prototype.slice.call(rows.children)
+        .filter(function (r) { return r.dbInput.value.trim(); })
+        .map(function (r) {
+          return {
+            databaseName: r.dbInput.value.trim(),
+            roles: r.roleInput.value.split(",").map(function (s) { return s.trim(); }).filter(Boolean)
+          };
+        });
+    };
+    return host;
+  }
+
+  function collect(specs, container) {
+    var body = {};
+    specs.forEach(function (spec) {
+      if (spec.type === "access") { body.access = container.accessHost.collect(); return; }
+      var node = container.querySelector("#f_" + spec.name);
+      if (!node) { return; }
+      if (spec.type === "check") { body[spec.name] = node.checked; return; }
+      var value = node.value.trim();
+      if (!value) { return; }
+      if (spec.type === "number") { body[spec.name] = Number(value); return; }
+      if (spec.type === "list") {
+        body[spec.name] = value.split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+        return;
+      }
+      body[spec.name] = value;
+    });
+    return body;
+  }
+
+  var modal = $("modal");
+  var modalSubmitHandler = null;
+
+  function openForm(title, specs, onSubmit, submitLabel) {
+    $("modalTitle").textContent = title;
+    var host = $("modalBody");
+    host.textContent = "";
+    var wrap = el("div", { class: "row" });
+    specs.forEach(function (spec) {
+      if (spec.type === "access") {
+        var access = accessField(spec.value);
+        host.accessHost = access;
+        wrap.appendChild(access);
+      } else {
+        wrap.appendChild(field(spec));
+      }
+    });
+    host.appendChild(wrap);
+    $("modalSubmit").textContent = submitLabel || "Save";
+    modalSubmitHandler = async function () {
+      var body = collect(specs, host);
+      var result = await onSubmit(body);
+      if (result && result.success) { modal.close(); await refresh(); }
+    };
+    modal.showModal();
+  }
+
+  $("modalSubmit").addEventListener("click", function () { if (modalSubmitHandler) { modalSubmitHandler(); } });
+  $("modalCancel").addEventListener("click", function () { modal.close(); });
+
+  /* ---------- server forms --------------------------------------------- */
+
+  function serverSpecs(server) {
+    return [
+      { name: "displayName", label: "Display name", value: server ? server.displayName : "" },
+      { name: "serverName", label: "Host", value: server ? server.serverName : "" },
+      { name: "provider", label: "Provider", type: "select", options: state.providers, value: server ? server.provider : "" },
+      { name: "port", label: "Port", type: "number", value: server ? server.port : "" },
+      { name: "adminDatabase", label: "Admin database", value: server ? server.adminDatabase : "" },
+      { name: "adminUsername", label: "Admin username", value: server ? server.adminUsername : "" },
+      { name: "adminPassword", label: "Admin password", type: "password" },
+      { name: "postgreSqlSslMode", label: "PostgreSQL SSL mode" },
+      { name: "mySqlSslMode", label: "MySQL SSL mode" },
+      { name: "sqlServerTrustMode", label: "SQL Server TLS mode" },
+      { name: "connectionTimeoutSeconds", label: "Connection timeout (s)", type: "number" },
+      { name: "commandTimeoutSeconds", label: "Command timeout (s)", type: "number" }
+    ];
+  }
+
+  function renderServers() {
+    var host = $("serverTable");
+    host.textContent = "";
+    if (!state.servers.length) {
+      host.appendChild(el("div", { class: "empty", text: "No connections yet. Add one to get started." }));
+      return;
+    }
+    var rows = state.servers.map(function (server) {
+      var selected = state.config && state.config.selectedServerName === server.serverIdentifier;
+      return el("tr", {}, [
+        el("td", {}, [el("span", { class: "tag", text: server.serverIdentifier })]),
+        el("td", { text: server.displayName + (selected ? "  ✓" : "") }),
+        el("td", { text: server.serverName }),
+        el("td", { text: server.provider }),
+        el("td", { text: server.adminUsername }),
+        el("td", { class: "actions" }, [
+          el("button", { class: "act ghost", text: "Select", onclick: function () {
+            api("/api/servers/select", { serverIdentifier: server.serverIdentifier }).then(refresh);
+          } }),
+          el("button", { class: "act ghost", text: "Test", onclick: function () {
+            api("/api/servers/test", scoped({ serverIdentifier: server.serverIdentifier }));
+          } }),
+          el("button", { class: "act ghost", text: "Sync", onclick: function () {
+            api("/api/servers/sync", scoped({ serverIdentifier: server.serverIdentifier })).then(refresh);
+          } }),
+          el("button", { class: "act ghost", text: "Edit", onclick: function () {
+            openForm("Edit connection " + server.serverIdentifier, serverSpecs(server), function (body) {
+              body.serverIdentifier = server.serverIdentifier;
+              return api("/api/servers/update", body);
+            }, "Update");
+          } }),
+          el("button", { class: "act danger", text: "Remove", onclick: function () {
+            if (!confirm("Move connection '" + server.displayName + "' to the trash bin?")) { return; }
+            api("/api/servers/remove", { serverIdentifier: server.serverIdentifier }).then(refresh);
+          } })
+        ])
+      ]);
+    });
+    host.appendChild(el("div", { class: "tablewrap" }, [el("table", {}, [
+      el("thead", {}, [el("tr", {}, ["Id", "Display name", "Host", "Provider", "Admin", "Actions"].map(function (c) {
+        return el("th", { text: c });
+      }))]),
+      el("tbody", {}, rows)
+    ])]));
+  }
+
+  function renderTrash() {
+    var host = $("trashTable");
+    host.textContent = "";
+    if (!state.trash.length) {
+      host.appendChild(el("div", { class: "empty", text: "The trash bin is empty." }));
+      return;
+    }
+    var rows = state.trash.map(function (entry) {
+      return el("tr", {}, [
+        el("td", { text: entry.entryType }),
+        el("td", { text: entry.displayName }),
+        el("td", { text: entry.parentServerName || "" }),
+        el("td", { text: entry.parentDatabaseName || "" }),
+        el("td", { text: entry.deletedAtUtc }),
+        el("td", { class: "actions" }, [
+          el("button", { class: "act ghost", text: "Restore", onclick: function () {
+            api("/api/trash/restore", { trashId: entry.trashId }).then(refresh);
+          } })
+        ])
+      ]);
+    });
+    host.appendChild(el("div", { class: "tablewrap" }, [el("table", {}, [
+      el("thead", {}, [el("tr", {}, ["Type", "Name", "Server", "Database", "Deleted (UTC)", ""].map(function (c) {
+        return el("th", { text: c });
+      }))]),
+      el("tbody", {}, rows)
+    ])]));
+  }
+
+  /* ---------- action cards --------------------------------------------- */
+
+  var ACTIONS = {
+    databaseForms: [
+      { title: "Create database", endpoint: "/api/databases/create", submit: "Create", scoped: true,
+        specs: [{ name: "databaseName", label: "Database name" }] },
+      { title: "Remove database", endpoint: "/api/databases/remove", submit: "Remove", scoped: true, danger: true,
+        specs: [{ name: "databaseName", label: "Database name" }] }
+    ],
+    userForms: [
+      { title: "Create user", endpoint: "/api/users/create", submit: "Create", scoped: true,
+        specs: [
+          { name: "databaseName", label: "Database" },
+          { name: "userName", label: "User name" },
+          { name: "roles", label: "Roles (comma separated)", type: "list" },
+          { name: "newUserPassword", label: "User password (blank generates one)", type: "password" }
+        ] },
+      { title: "Set access", endpoint: "/api/users/access", submit: "Apply", scoped: true,
+        specs: [
+          { name: "userName", label: "User name" },
+          { name: "newUserPassword", label: "User password (new users only)", type: "password" },
+          { type: "access", name: "access" }
+        ] },
+      { title: "Add role", endpoint: "/api/users/roles/add", submit: "Add", scoped: true,
+        specs: [
+          { name: "databaseName", label: "Database" },
+          { name: "userName", label: "User name" },
+          { name: "roles", label: "Roles (comma separated)", type: "list" }
+        ] },
+      { title: "Remove role", endpoint: "/api/users/roles/remove", submit: "Remove", scoped: true,
+        specs: [
+          { name: "databaseName", label: "Database" },
+          { name: "userName", label: "User name" },
+          { name: "roles", label: "Roles (comma separated)", type: "list" }
+        ] },
+      { title: "Test user login", endpoint: "/api/users/test-login", submit: "Test", scoped: true,
+        specs: [
+          { name: "databaseName", label: "Database" },
+          { name: "userName", label: "User name" },
+          { name: "newUserPassword", label: "Password (blank uses stored)", type: "password" }
+        ] },
+      { title: "Update password", endpoint: "/api/users/password", submit: "Update", scoped: true,
+        specs: [
+          { name: "userName", label: "User name" },
+          { name: "databaseName", label: "Database (optional)" },
+          { name: "newUserPassword", label: "New password (blank generates one)", type: "password" }
+        ] },
+      { title: "Remove user", endpoint: "/api/users/remove", submit: "Remove", scoped: true, danger: true,
+        specs: [
+          { name: "userName", label: "User name" },
+          { name: "databaseNames", label: "Databases (comma separated)", type: "list" },
+          { name: "removalScope", label: "Scope", type: "select", options: ["Both", "Database", "Server"] },
+          { name: "removeServerLogin", label: "Also remove the server login", type: "check" }
+        ] }
+    ],
+    configForms: [
+      { title: "Initialize config", endpoint: "/api/config/init", submit: "Initialize",
+        specs: function () { return serverSpecs(null); } },
+      { title: "Enable encryption", endpoint: "/api/config/encryption/enable", submit: "Enable",
+        specs: [{ name: "encryptionPassword", label: "New encryption password", type: "password" }] },
+      { title: "Disable encryption", endpoint: "/api/config/encryption/disable", submit: "Disable", danger: true,
+        specs: [{ name: "encryptionPassword", label: "Current encryption password", type: "password" }] },
+      { title: "Migrate encryption format", endpoint: "/api/config/encryption/migrate", submit: "Migrate",
+        specs: [{ name: "encryptionPassword", label: "Current encryption password", type: "password" }] }
+    ]
+  };
+
+  function renderActionCards() {
+    Object.keys(ACTIONS).forEach(function (hostId) {
+      var host = $(hostId);
+      host.textContent = "";
+      host.appendChild(el("h2", { text: "Actions" }));
+      var row = el("div", { class: "row" });
+      ACTIONS[hostId].forEach(function (action) {
+        row.appendChild(el("button", {
+          class: "act" + (action.danger ? " danger" : " ghost"),
+          text: action.title,
+          onclick: function () {
+            var specs = typeof action.specs === "function" ? action.specs() : action.specs;
+            openForm(action.title, specs, function (body) {
+              return api(action.endpoint, action.scoped ? scoped(body) : body);
+            }, action.submit);
+          }
+        }));
+      });
+      host.appendChild(row);
+    });
+  }
+
+  /* ---------- wiring ---------------------------------------------------- */
+
+  document.querySelectorAll("nav button").forEach(function (button) {
+    button.addEventListener("click", function () {
+      document.querySelectorAll("nav button").forEach(function (b) { b.classList.remove("active"); });
+      document.querySelectorAll(".panel").forEach(function (p) { p.classList.remove("active"); });
+      button.classList.add("active");
+      $("tab-" + button.dataset.tab).classList.add("active");
+    });
+  });
+
+  document.querySelectorAll("[data-post]").forEach(function (button) {
+    button.addEventListener("click", async function () {
+      var payload = await api(button.dataset.post, scoped({}));
+      renderResult("dbResult", payload, button.dataset.render);
+    });
+  });
+
+  $("showTablesBtn").addEventListener("click", async function () {
+    var payload = await api("/api/databases/tables", scoped({
+      databaseName: $("tablesDb").value.trim() || null,
+      maxRows: Number($("tablesMax").value) || null
+    }));
+    renderResult("dbResult", payload, "table");
+  });
+
+  $("showUsersBtn").addEventListener("click", async function () {
+    var payload = await api("/api/users", scoped({ databaseName: $("usersDb").value.trim() || null }));
+    if (payload && payload.success && payload.data) {
+      renderTable("userResult", ["User", "Login", "Roles"],
+        (payload.data.users || []).map(function (u) { return [u.userName, u.loginName, u.roles]; }), false);
+    }
+  });
+
+  async function runQuery() {
+    var payload = await api("/api/query", scoped({
+      databaseName: $("queryDb").value.trim() || null,
+      query: $("queryText").value,
+      maxRows: Number($("queryMax").value) || null
+    }));
+    renderResult("queryResult", payload, "table");
+  }
+
+  $("runQueryBtn").addEventListener("click", runQuery);
+  $("queryText").addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runQuery(); }
+  });
+
+  $("addServerBtn").addEventListener("click", function () {
+    openForm("Add connection", serverSpecs(null), function (body) { return api("/api/servers/add", body); }, "Add");
+  });
+
+  $("unlockBtn").addEventListener("click", function () {
+    api("/api/session/unlock", { encryptionPassword: $("unlockPassword").value }).then(function () {
+      $("unlockPassword").value = "";
+      refresh();
+    });
+  });
+  $("lockBtn").addEventListener("click", function () { api("/api/session/lock", {}).then(refresh); });
+  $("saveConfigBtn").addEventListener("click", function () { api("/api/config/save", {}); });
+  $("setThemeBtn").addEventListener("click", function () {
+    api("/api/theme", { themeName: $("themeSelect").value }).then(refresh);
+  });
+  $("refreshBtn").addEventListener("click", refresh);
+  $("shutdownBtn").addEventListener("click", function () {
+    if (confirm("Stop the web UI server?")) { api("/api/shutdown", {}); }
+  });
+
+  async function refresh() {
+    var payload = null;
+    try {
+      var response = await fetch("/api/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Auth-Token": TOKEN },
+        body: "{}"
+      });
+      payload = await response.json();
+    } catch (err) {
+      toast({ message: "Could not reach the server." }, false);
+      return;
+    }
+
+    if (!payload.data) { toast(payload, false); return; }
+
+    state.themes = payload.data.themes || [];
+    state.providers = payload.data.providers || [];
+    state.trash = payload.data.trash || [];
+    state.config = payload.data.config || null;
+    state.servers = state.config ? state.config.servers : [];
+
+    $("configPath").textContent = payload.data.configPath || (state.config && state.config.configPath) || "config";
+    var lock = $("lockState");
+    if (state.config && state.config.encryptPasswords) {
+      lock.textContent = payload.data.unlocked ? "encrypted: unlocked" : "encrypted: locked";
+      lock.className = "pill " + (payload.data.unlocked ? "on" : "off");
+    } else if (payload.data.locked) {
+      lock.textContent = "config locked or unreadable";
+      lock.className = "pill off";
+      toast(payload, false);
+    } else {
+      lock.textContent = "config: plaintext";
+      lock.className = "pill";
+    }
+
+    var banner = $("lockBanner");
+    banner.textContent = "";
+    if (state.config && state.config.encryptPasswords && !payload.data.unlocked) {
+      banner.appendChild(el("div", { class: "banner" }, [
+        el("strong", { text: "This config is encrypted and locked. " }),
+        el("span", { text: "Reads work, but every write will be refused until you unlock it below." })
+      ]));
+    }
+
+    var themeSelect = $("themeSelect");
+    themeSelect.textContent = "";
+    state.themes.forEach(function (theme) {
+      themeSelect.appendChild(el("option", { value: theme, text: theme }));
+    });
+    if (state.config && state.config.themeName) { themeSelect.value = state.config.themeName; }
+
+    renderServers();
+    renderTrash();
+  }
+
+  renderActionCards();
+  refresh();
+})();
+</script>
+</body>
+</html>

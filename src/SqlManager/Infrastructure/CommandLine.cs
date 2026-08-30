@@ -7,6 +7,7 @@ internal enum CommandKind
     Help,
     Version,
     Tui,
+    WebUi,
     ViewConfig,
     InitConfig,
     AddServer,
@@ -84,6 +85,8 @@ internal sealed class CommandOptions
     public int? MaxRows { get; set; }
     public string? TrashId { get; set; }
     public string? ThemeName { get; set; }
+    public int? UiPort { get; set; }
+    public bool OpenBrowser { get; set; } = true;
     public OutputFormat OutputFormat { get; set; } = OutputFormat.Text;
     public bool Quiet { get; set; }
     public RemovalScope RemovalScope { get; set; } = RemovalScope.Both;
@@ -144,6 +147,11 @@ internal static class CommandLineParser
                 rawCommand = "version";
             }
 
+            if (string.IsNullOrWhiteSpace(rawCommand) && optionMap.ContainsKey("ui"))
+            {
+                rawCommand = "ui";
+            }
+
             var command = ResolveCommand(rawCommand);
             if (command is null)
             {
@@ -163,6 +171,7 @@ internal static class CommandLineParser
             var pooling = ParseNullableBool(GetSingleOrDefault(optionMap, null, "pooling"), "Pooling must be true or false.");
             var allowPublicKeyRetrieval = ParseNullableBool(GetSingleOrDefault(optionMap, null, "allowpublickeyretrieval", "allowpublickey"), "AllowPublicKeyRetrieval must be true or false.");
             var maxRows = ParseNullableInt(GetSingleOrDefault(optionMap, null, "maxrows", "top"), "MaxRows must be a positive integer.");
+            var uiPort = ParseNullableInt(GetSingleOrDefault(optionMap, null, "uiport", "webport"), "UI port must be a positive integer.");
             var outputFormat = ParseOutputFormat(optionMap);
             var query = ParseQuery(optionMap);
             var databaseRoleAssignments = ParseDatabaseRoleAssignments(optionMap);
@@ -200,6 +209,8 @@ internal static class CommandLineParser
                     MaxRows = maxRows,
                     TrashId = GetSingleOrDefault(optionMap, null, "trashid", "entryid"),
                     ThemeName = GetSingleOrDefault(optionMap, null, "themename", "theme"),
+                    UiPort = uiPort,
+                    OpenBrowser = !optionMap.ContainsKey("nobrowser"),
                     OutputFormat = outputFormat,
                     Quiet = optionMap.ContainsKey("quiet"),
                     RemovalScope = removalScope,
@@ -271,6 +282,7 @@ internal static class CommandLineParser
             "help" or "h" or "?" => CommandKind.Help,
             "version" or "ver" => CommandKind.Version,
             "tui" or "interactive" => CommandKind.Tui,
+            "ui" or "webui" or "web" => CommandKind.WebUi,
             "viewconfig" or "status" => CommandKind.ViewConfig,
             "initconfig" => CommandKind.InitConfig,
             "addserver" => CommandKind.AddServer,

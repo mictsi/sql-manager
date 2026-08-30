@@ -53,6 +53,20 @@ internal sealed class SqlManagerApplication
             return new TerminalGuiRunner(_service).Run(parsed.Options.ConfigPath, cancellationToken);
         }
 
+        if (parsed.Command == CommandKind.WebUi)
+        {
+            using var webUi = new WebUiServer(
+                _service,
+                _ui,
+                new WebUiLaunchOptions(
+                    parsed.Options.ConfigPath,
+                    parsed.Options.UiPort,
+                    parsed.Options.OpenBrowser,
+                    parsed.Options.EncryptionPassword));
+
+            return await webUi.RunAsync(cancellationToken);
+        }
+
         return await RunCommandAsync(parsed.Options, cancellationToken);
     }
 
@@ -143,7 +157,7 @@ internal sealed class SqlManagerApplication
                 var summary = await _service.LoadConfigSummaryAsync(options.ConfigPath, options.EncryptionPassword, cancellationToken);
                 if (options.OutputFormat == OutputFormat.Json)
                 {
-                    _ui.RenderJson(summary, summary.Value is null ? null : BuildConfigPayload(summary.Value, options.ConfigPath));
+                    _ui.RenderJson(summary, summary.Value is null ? null : ResultPayloads.BuildConfigPayload(summary.Value, options.ConfigPath));
                     return summary.ExitCode;
                 }
 
@@ -176,7 +190,7 @@ internal sealed class SqlManagerApplication
                 return RenderValueResult(
                     trashResult,
                     options,
-                    entries => new { trash = entries.Select(BuildTrashPayload).ToList() },
+                    entries => new { trash = entries.Select(ResultPayloads.BuildTrashPayload).ToList() },
                     _ui.RenderTrash);
             }
             case CommandKind.RestoreTrash:
@@ -211,25 +225,25 @@ internal sealed class SqlManagerApplication
                 return RenderValueResult(
                     await _service.ShowDatabaseSizesAsync(options, cancellationToken),
                     options,
-                    BuildQueryPayload,
+                    ResultPayloads.BuildQueryPayload,
                     _ui.RenderQueryResult);
             case CommandKind.ShowTables:
                 return RenderValueResult(
                     await _service.ShowTablesAsync(options, cancellationToken),
                     options,
-                    BuildQueryPayload,
+                    ResultPayloads.BuildQueryPayload,
                     _ui.RenderQueryResult);
             case CommandKind.ShowConnections:
                 return RenderValueResult(
                     await _service.ShowConnectionsAsync(options, cancellationToken),
                     options,
-                    BuildQueryPayload,
+                    ResultPayloads.BuildQueryPayload,
                     _ui.RenderQueryResult);
             case CommandKind.RunQuery:
                 return RenderValueResult(
                     await _service.RunQueryAsync(options, cancellationToken),
                     options,
-                    BuildQueryPayload,
+                    ResultPayloads.BuildQueryPayload,
                     _ui.RenderQueryResult);
             case CommandKind.CreateDatabase:
                 return RenderResult(await _service.CreateDatabaseAsync(options, cancellationToken), options);
@@ -247,7 +261,7 @@ internal sealed class SqlManagerApplication
                 return RenderValueResult(
                     await _service.ShowUsersAsync(options, cancellationToken),
                     options,
-                    rows => new { users = rows.Select(row => new { row.UserName, row.LoginName, row.Roles }).ToList() },
+                    ResultPayloads.BuildUsersPayload,
                     _ui.RenderUsers);
             case CommandKind.TestUserLogin:
                 return RenderResult(await _service.TestUserLoginAsync(options, cancellationToken), options);
@@ -330,54 +344,6 @@ internal sealed class SqlManagerApplication
         return result.ExitCode;
     }
 
-    private static object BuildQueryPayload(QueryResultSet resultSet)
-        => new
-        {
-            columns = resultSet.Columns,
-            rows = resultSet.Rows,
-            recordsAffected = resultSet.RecordsAffected,
-            truncated = resultSet.Truncated
-        };
-
-    private static object BuildTrashPayload(TrashEntry entry)
-        => new
-        {
-            trashId = entry.TrashId,
-            entryType = entry.EntryType,
-            displayName = entry.DisplayName,
-            parentServerName = entry.ParentServerName,
-            parentDatabaseName = entry.ParentDatabaseName,
-            deletedAtUtc = entry.DeletedAtUtc
-        };
-
-    private static object BuildConfigPayload(SqlManagerConfig config, string configPath)
-        => new
-        {
-            configPath,
-            selectedServerName = config.SelectedServerName,
-            themeName = config.ThemeName,
-            encryptPasswords = config.EncryptPasswords,
-            servers = config.Servers.Select(server => new
-            {
-                serverIdentifier = ServerConnections.GetIdentifier(server),
-                displayName = ServerConnections.GetDisplayName(server),
-                serverName = server.ServerName,
-                provider = server.Provider,
-                port = server.Port,
-                adminDatabase = server.AdminDatabase,
-                adminUsername = server.AdminUsername,
-                databases = server.Databases.Select(database => new
-                {
-                    databaseName = database.DatabaseName,
-                    users = database.Users.Select(user => new
-                    {
-                        username = user.Username,
-                        roles = user.Roles
-                    }).ToList()
-                }).ToList()
-            }).ToList(),
-            trashCount = config.Trash.Count
-        };
 
     private static bool RequestedJsonOutput(string[] args)
         => args.Any(argument => argument.Equals("--json", StringComparison.OrdinalIgnoreCase)

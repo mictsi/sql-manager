@@ -8,7 +8,7 @@
 - Add, edit, and remove connections; removed entries move to the trash bin instead of disappearing
 - Create and remove databases, create users, update passwords, show users and databases, and manage roles
 - Inspect a server without leaving the tool: database sizes, table listings with row counts, active sessions, and an ad-hoc query console
-- Use the CLI for scripting or the TUI for interactive day-to-day administration
+- Use the CLI for scripting, the TUI for the terminal, or the browser UI with `sql-manager -ui`
 - Emit machine-readable output with `--json`, or trim text output to failures and data with `--quiet`
 - Configure provider-aware connection settings per server: port, admin database, SQL Server trust mode, PostgreSQL SSL mode, MySQL SSL mode, pooling, MySQL public key retrieval, and per-server timeouts
 - Protect the config at rest with Argon2id-derived encryption and AES-256-GCM, with migration support for older encrypted config formats
@@ -24,9 +24,12 @@ When config encryption is disabled, stored admin and user passwords may be writt
 
 Every save writes to a temporary file and then replaces the config, keeping the previous revision as `sql-config.json.bak`. That backup holds the same secrets as the config itself, so treat it with the same care and include it in any cleanup.
 
+The web UI binds to loopback only and never listens on an external interface. Each run mints a single-use session token that is printed with the URL and required on every API call, so the printed URL is itself a credential: anyone who has it can administer your servers for as long as the process runs. Do not paste it into a chat, an issue, or a shared terminal recording.
+
 ## Repository Layout
 
 - `src/SqlManager`: current .NET 10 application
+- `src/SqlManager/Web`: web UI host, endpoints, and the embedded front end
 - `tests/SqlManager.Tests`: xUnit v3 test project
 - `global.json`: opts `dotnet test` into the Microsoft.Testing.Platform runner used by xUnit v3
 - `build.ps1`: local build and publish helper
@@ -165,6 +168,7 @@ Current top-level commands:
 
 - `version`
 - `tui`
+- `-ui` (browser UI; also accepted as `ui`, `webui`, or `web`)
 - `view-config`
 - `init-config`
 - `add-server`
@@ -354,6 +358,44 @@ Current TUI areas include:
 - Server insights: test the connection, review database sizes, list tables with row counts, inspect active sessions, and run ad-hoc SQL in the query console (Ctrl+R runs the statement)
 - Configuration menu: save, view config, initialize config, change theme, toggle password encryption, inspect the trash bin, and refresh from disk
 - Help and About views: version details, command reference, repository URL, and general navigation help
+
+## Web UI
+
+`sql-manager -ui` serves the same operations as the TUI in a browser and opens it for you.
+
+```powershell
+.\sql-manager.exe -ui
+```
+
+```bash
+sql-manager -ui --ui-port 9000 --no-browser
+```
+
+The command prints the URL to use:
+
+```
+Web UI listening on http://127.0.0.1:8973/
+Open: http://127.0.0.1:8973/?token=<session token>
+```
+
+Options:
+
+- `--ui-port <port>` pins the port. Without it the server starts at 8973 and scans upward for a free one, so a second instance still runs. This is deliberately separate from `--port`, which is the database port
+- `--no-browser` prints the URL without launching a browser, for headless or remote-forwarded use
+- `--encryption-password <password>` unlocks an encrypted config at startup instead of unlocking from the Session panel
+- `--config-path <path>` picks the config, exactly as it does for every other command
+
+Panels mirror the TUI: **Connections** (select, add, edit, remove, sync, test), **Databases** (list, sizes, tables, active sessions, create, remove), **Users** (show, create, set access, roles, test login, remove, update password), **Query** (Ctrl+Enter runs the statement), and **Config** (unlock/lock, save, theme, encryption, trash bin).
+
+Notes:
+
+- **Theme is terminal-only.** The Config panel can set the theme because it is a stored config value, but it selects colours for the terminal UI. Saving one changes nothing about the web page, and the panel says so
+- Enabling encryption from the Config panel keeps the session unlocked with the password you just typed, so the next write is not refused. Disabling it clears the held password
+- While an encrypted config is locked, reads still work but writes are refused; the Config panel shows a banner saying so
+- The admin password is typed once in the header and held only in the page for that tab. It is never written to disk or browser storage
+- Both `127.0.0.1` and `localhost` work; any other host name is refused, which closes the DNS-rebinding path
+- Requests are handled one at a time because they all read and write the same config file
+- Stop the server with Ctrl+C or the **Shut down** button
 
 ## Build and Test
 

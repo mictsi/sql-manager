@@ -7,6 +7,7 @@ internal static class HelpContent
         "sql-manager version",
         "sql-manager --version",
         "sql-manager tui",
+        "sql-manager -ui [--ui-port <port>] [--no-browser] [--encryption-password <password>]",
         "sql-manager view-config --config-path <path>",
         "sql-manager init-config --config-path <path> --server-name <server> --provider sqlserver|postgresql|mysql --admin-username <user> [--admin-password <password>] [--port <port>] [--admin-database <database>]",
         "sql-manager add-server --server-name <server> --provider sqlserver|postgresql|mysql --admin-username <user> [--admin-password <password>] [--port <port>] [--admin-database <database>]",
@@ -45,7 +46,8 @@ internal static class HelpContent
         "Roles vary by provider: SQL Server supports db_owner, db_datareader, db_datawriter; PostgreSQL and MySQL/MariaDB support db_owner only.",
         "Encrypted configs can be unlocked for CLI operations with --encryption-password <password>.",
         "Add --json for a single machine-readable result document, or --quiet to print only failures and data.",
-        "set-user-access takes repeatable --access database=role,role pairs; an empty role list removes the user from that database."
+        "set-user-access takes repeatable --access database=role,role pairs; an empty role list removes the user from that database.",
+        "-ui opens the browser UI on loopback only, guarded by a one-off token printed with the URL."
     ];
 
     public static IReadOnlyList<string> GetCommandLines() => CommandLines;
@@ -82,6 +84,7 @@ internal static class HelpContent
             "- File: save the current config with Ctrl+S or exit with Ctrl+Q.",
             "- Configuration: view config, initialize config, toggle password encryption, inspect trash, and refresh.",
             "- Server Insights: database sizes, table listings, active sessions, and the query console.",
+            "- Run 'sql-manager -ui' instead for the same operations in a browser.",
             "- Help: open version details, this overview, or the full command reference.",
             "- About: review app metadata and copy the repository URL.",
             "",
