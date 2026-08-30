@@ -334,6 +334,121 @@ public sealed class SqlManagerServiceOperationTests
         Assert.Contains("'lab''db'", query, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Sync used to rebuild the tracked databases from scratch, which threw away entry ids and
+    /// version history on every run, even when nothing had changed.
+    /// </summary>
+    [Fact]
+    public async Task SyncServerAsync_KeepsWhatTheConfigAlreadyKnowsAboutADatabaseItStillSees()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        fixture.Gateway.DatabaseNames = ["LabDB"];
+        fixture.Gateway.UserRows = [new DatabaseUserRow("lab_reader", "lab_reader", "db_datareader")];
+
+        var before = await fixture.LoadAsync();
+        var databaseIdBefore = before.Servers[0].Databases[0].EntryId;
+        var userIdBefore = before.Servers[0].Databases[0].Users[0].EntryId;
+        var historyBefore = before.Servers[0].Databases[0].VersionHistory.Count;
+
+        var result = await fixture.Service.SyncServerAsync(
+            fixture.Options(CommandKind.SyncServer),
+            TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Message);
+
+        var stored = await fixture.LoadAsync();
+        var database = Assert.Single(stored.Servers[0].Databases);
+        var user = Assert.Single(database.Users);
+
+        Assert.Equal("reader-password", user.Password);
+        Assert.Equal(databaseIdBefore, database.EntryId);
+        Assert.Equal(userIdBefore, user.EntryId);
+        Assert.True(database.VersionHistory.Count >= historyBefore);
+        Assert.Empty(stored.Trash);
+    }
+
+    /// <summary>
+    /// A database the server stops reporting takes its user records — and the only written copy
+    /// of their passwords — with it, so it has to be recoverable rather than simply dropped.
+    /// </summary>
+    [Fact]
+    public async Task SyncServerAsync_MovesADatabaseTheServerNoLongerReportsToTheTrash()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        fixture.Gateway.DatabaseNames = ["OtherDB"];
+        fixture.Gateway.UserRows = [];
+
+        var result = await fixture.Service.SyncServerAsync(
+            fixture.Options(CommandKind.SyncServer),
+            TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Contains(result.Details, detail => detail.Contains("moved to the trash bin"));
+
+        var stored = await fixture.LoadAsync();
+        Assert.DoesNotContain(stored.Servers[0].Databases, database => database.DatabaseName == "LabDB");
+
+        var trashEntry = Assert.Single(stored.Trash, entry => entry.DisplayName == "LabDB");
+        Assert.Equal("database", trashEntry.EntryType);
+
+        // Recovering it has to bring the stored password back with it.
+        var restore = await fixture.Service.RestoreTrashItemAsync(
+            fixture.ConfigPath, trashEntry.TrashId, null, TestContext.Current.CancellationToken);
+        Assert.True(restore.Succeeded, restore.Message);
+
+        var recovered = await fixture.LoadAsync();
+        var database = Assert.Single(recovered.Servers[0].Databases, item => item.DatabaseName == "LabDB");
+        Assert.Equal("reader-password", Assert.Single(database.Users).Password);
+    }
+
+    [Fact]
+    public async Task SyncServerAsync_MovesAUserTheServerNoLongerReportsToTheTrash()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        fixture.Gateway.DatabaseNames = ["LabDB"];
+        fixture.Gateway.UserRows = [];
+
+        await fixture.Service.SyncServerAsync(
+            fixture.Options(CommandKind.SyncServer),
+            TestContext.Current.CancellationToken);
+
+        var stored = await fixture.LoadAsync();
+        var database = Assert.Single(stored.Servers[0].Databases);
+
+        Assert.Equal("LabDB", database.DatabaseName);
+        Assert.Empty(database.Users);
+
+        var trashEntry = Assert.Single(stored.Trash);
+        Assert.Equal("user", trashEntry.EntryType);
+        Assert.Equal("lab_reader", trashEntry.DisplayName);
+    }
+
+    [Fact]
+    public async Task SyncServerAsync_TracksWhatItFindsForTheFirstTime()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        fixture.Gateway.DatabaseNames = ["LabDB", "NewDB"];
+        fixture.Gateway.UserRows = [new DatabaseUserRow("lab_reader", "lab_reader", "db_datareader")];
+
+        var result = await fixture.Service.SyncServerAsync(
+            fixture.Options(CommandKind.SyncServer),
+            TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Contains(result.Details, detail => detail.Contains("Newly tracked"));
+
+        var stored = await fixture.LoadAsync();
+        Assert.Equal(2, stored.Servers[0].Databases.Count);
+
+        var discovered = Assert.Single(stored.Servers[0].Databases, database => database.DatabaseName == "NewDB");
+        Assert.Contains(discovered.VersionHistory, version => version.Summary == "Discovered on the server.");
+
+        // The database that was already tracked keeps the password it was holding.
+        var existing = Assert.Single(stored.Servers[0].Databases, database => database.DatabaseName == "LabDB");
+        Assert.Equal("reader-password", Assert.Single(existing.Users).Password);
+        Assert.Empty(stored.Trash);
+    }
+
     private sealed class ConfigFixture : IAsyncDisposable
     {
         private readonly string _directory;

@@ -262,6 +262,63 @@ public sealed class ConfigEncryptionTests
                 }
         }
 
+    /// <summary>
+    /// Updating anything else must not take the stored admin password with it. Every caller
+    /// sends the whole state of a connection, so an omitted password has to mean "leave it".
+    /// </summary>
+    [Fact]
+    public async Task UpdateServerAsync_KeepsTheStoredAdminPasswordWhenNoneIsSupplied()
+    {
+        var filePath = Path.Combine(Path.GetTempPath(), $"sql-manager-keep-password-{Guid.NewGuid():N}.json");
+
+        try
+        {
+            var store = new ConfigStore();
+            await store.SaveAsync(filePath, CreatePlaintextConfig(), TestContext.Current.CancellationToken);
+            var before = await store.LoadAsync(filePath, TestContext.Current.CancellationToken);
+            var storedPassword = before.Servers[0].AdminPassword;
+            Assert.NotEmpty(storedPassword);
+
+            var result = await UpdateServerNameOnlyAsync(filePath, "sql02.contoso.local", adminPassword: null);
+
+            Assert.True(result.Succeeded, result.Message);
+
+            var stored = await store.LoadAsync(filePath, TestContext.Current.CancellationToken);
+            Assert.Equal(storedPassword, stored.Servers[0].AdminPassword);
+            Assert.Equal("sql02.contoso.local", stored.Servers[0].ServerName);
+        }
+        finally
+        {
+            File.Delete(filePath);
+        }
+    }
+
+    /// <summary>
+    /// Clearing one stays possible, because a caller that means it sends an empty string.
+    /// </summary>
+    [Fact]
+    public async Task UpdateServerAsync_ClearsTheAdminPasswordWhenAnEmptyOneIsSupplied()
+    {
+        var filePath = Path.Combine(Path.GetTempPath(), $"sql-manager-clear-password-{Guid.NewGuid():N}.json");
+
+        try
+        {
+            var store = new ConfigStore();
+            await store.SaveAsync(filePath, CreatePlaintextConfig(), TestContext.Current.CancellationToken);
+
+            var result = await UpdateServerNameOnlyAsync(filePath, "sql01.contoso.local", adminPassword: string.Empty);
+
+            Assert.True(result.Succeeded, result.Message);
+
+            var stored = await store.LoadAsync(filePath, TestContext.Current.CancellationToken);
+            Assert.Equal(string.Empty, stored.Servers[0].AdminPassword);
+        }
+        finally
+        {
+            File.Delete(filePath);
+        }
+    }
+
     [Fact]
     public async Task UpdateServerAsync_RenamesServerAndRefreshesConnectionStrings()
     {
@@ -384,7 +441,10 @@ public sealed class ConfigEncryptionTests
         }
     }
 
-    private static Task<OperationResult> UpdateServerNameOnlyAsync(string filePath, string newServerName)
+    private static Task<OperationResult> UpdateServerNameOnlyAsync(
+        string filePath,
+        string newServerName,
+        string? adminPassword = "ServerAdminSecret123!")
         => CreateService().UpdateServerAsync(
             filePath,
             "1",
@@ -394,7 +454,7 @@ public sealed class ConfigEncryptionTests
             null,
             "master",
             "sa",
-            "ServerAdminSecret123!",
+            adminPassword,
             null,
             null,
             null,

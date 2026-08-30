@@ -282,7 +282,11 @@ internal sealed class SqlManagerService
             server.Port = port;
             server.AdminDatabase = normalizedAdminDatabase;
             server.AdminUsername = newAdminUsername;
-            server.AdminPassword = adminPassword ?? string.Empty;
+
+            // An omitted password means "leave the stored one alone"; an empty string clears it,
+            // which is what a caller that means it sends. This used to wipe the password whenever
+            // a caller updated anything else without retyping it.
+            server.AdminPassword = adminPassword ?? server.AdminPassword;
             server.PostgreSqlSslMode = string.IsNullOrWhiteSpace(postgreSqlSslMode)
                 ? normalizedProvider == SqlProviders.PostgreSql
                     ? PostgreSqlSslModes.GetDefaultForNewServers()
@@ -415,41 +419,93 @@ internal sealed class SqlManagerService
             var adminPassword = Require(context.AdminPassword, "SyncServer requires AdminPassword.");
             var databaseNames = await LoadServerDatabaseNamesAsync(context, adminPassword, cancellationToken);
 
-            var synchronizedDatabases = new List<DatabaseConfig>();
+            // Entries are merged in place rather than rebuilt. Rebuilding threw away the entry
+            // ids, the version history, and — for anything the server did not report back — the
+            // stored user passwords, with nothing left in the trash bin to recover.
+            var serverConfig = GetOrCreateServer(context);
             var userCount = 0;
+            var discoveredDatabases = 0;
+            var discoveredUsers = 0;
+            var trashedDatabases = 0;
+            var trashedUsers = 0;
 
             foreach (var databaseName in databaseNames)
             {
-                var existingDatabase = context.ServerConfig?.Databases.FirstOrDefault(database => database.DatabaseName.Equals(databaseName, StringComparison.OrdinalIgnoreCase));
-                var databaseConfig = new DatabaseConfig { DatabaseName = databaseName };
-                var userRows = await QueryDatabaseUsersAsync(context, adminPassword, databaseName, cancellationToken);
+                var isNewDatabase = !serverConfig.Databases.Any(database =>
+                    database.DatabaseName.Equals(databaseName, StringComparison.OrdinalIgnoreCase));
+                var databaseConfig = GetOrCreateDatabase(serverConfig, databaseName);
+                if (isNewDatabase)
+                {
+                    AddVersion(databaseConfig.VersionHistory, "Discovered on the server.", BuildDatabaseVersionDetails(serverConfig, databaseConfig));
+                    discoveredDatabases++;
+                }
 
+                var userRows = await QueryDatabaseUsersAsync(context, adminPassword, databaseName, cancellationToken);
                 foreach (var userRow in userRows)
                 {
-                    var existingUser = existingDatabase?.Users.FirstOrDefault(user => user.Username.Equals(userRow.UserName, StringComparison.OrdinalIgnoreCase));
-                    var password = existingUser?.Password ?? string.Empty;
-                    databaseConfig.Users.Add(new UserConfig
+                    var isNewUser = !databaseConfig.Users.Any(user =>
+                        user.Username.Equals(userRow.UserName, StringComparison.OrdinalIgnoreCase));
+                    var userConfig = GetOrCreateUser(databaseConfig, userRow.UserName);
+                    var roles = SplitRoleList(userRow.Roles);
+                    var rolesChanged = !userConfig.Roles.SequenceEqual(roles, StringComparer.OrdinalIgnoreCase);
+
+                    userConfig.Roles = roles;
+                    userConfig.ConnectionString = BuildConnectionString(context, databaseName, userRow.UserName, userConfig.Password);
+                    if (isNewUser)
                     {
-                        Username = userRow.UserName,
-                        Password = password,
-                        Roles = SplitRoleList(userRow.Roles),
-                    ConnectionString = BuildConnectionString(context, databaseName, userRow.UserName, password)
-                    });
+                        AddVersion(userConfig.VersionHistory, "Discovered on the server.", BuildUserVersionDetails(serverConfig, databaseConfig, userConfig));
+                        discoveredUsers++;
+                    }
+                    else if (rolesChanged)
+                    {
+                        AddVersion(userConfig.VersionHistory, "Roles synchronized from the server.", BuildUserVersionDetails(serverConfig, databaseConfig, userConfig));
+                    }
+
                     userCount++;
                 }
 
-                synchronizedDatabases.Add(databaseConfig);
+                // A user the server no longer reports is recoverable from the trash bin, which
+                // matters because the config is the only place its password is written down.
+                var vanishedUsers = databaseConfig.Users
+                    .Where(user => !userRows.Any(row => row.UserName.Equals(user.Username, StringComparison.OrdinalIgnoreCase)))
+                    .Select(user => user.Username)
+                    .ToList();
+                foreach (var vanishedUser in vanishedUsers)
+                {
+                    SoftDeleteUsersFromConfigDatabases(context.Config, serverConfig, vanishedUser, [databaseName], options.EncryptionPassword);
+                    trashedUsers++;
+                }
             }
 
-            var serverConfig = GetOrCreateServer(context);
-            serverConfig.Databases = synchronizedDatabases;
+            var vanishedDatabases = serverConfig.Databases
+                .Where(database => !databaseNames.Contains(database.DatabaseName, StringComparer.OrdinalIgnoreCase))
+                .Select(database => database.DatabaseName)
+                .ToList();
+            foreach (var vanishedDatabase in vanishedDatabases)
+            {
+                SoftDeleteDatabase(context.Config, serverConfig, vanishedDatabase, options.EncryptionPassword);
+                trashedDatabases++;
+            }
+
             serverConfig.AdminUsername = context.AdminUsername;
             serverConfig.AdminPassword = context.AdminPassword;
             context.Config.SelectedServerName = context.ServerIdentifier;
             await SaveEditableConfigAsync(options.ConfigPath, context.Config, options.EncryptionPassword, cancellationToken);
 
+            var details = new List<string>();
+            if (discoveredDatabases > 0 || discoveredUsers > 0)
+            {
+                details.Add($"Newly tracked: {discoveredDatabases} database(s) and {discoveredUsers} user record(s).");
+            }
+
+            if (trashedDatabases > 0 || trashedUsers > 0)
+            {
+                details.Add($"The server no longer reports {trashedDatabases} database(s) and {trashedUsers} user record(s); they were moved to the trash bin, where their stored passwords can still be recovered.");
+            }
+
             return OperationResult.Success(
-                $"Synchronized {databaseNames.Count} database(s) and {userCount} user record(s) from '{context.ServerName}'.");
+                $"Synchronized {databaseNames.Count} database(s) and {userCount} user record(s) from '{context.ServerName}'.",
+                [.. details]);
         });
 
     public Task<OperationResult<IReadOnlyList<string>>> ShowDatabasesAsync(CommandOptions options, CancellationToken cancellationToken)
