@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Security.Cryptography;
@@ -40,6 +41,40 @@ internal sealed class SqlManagerService
         {
             var config = await LoadDisplayConfigAsync(configPath, encryptionPassword, cancellationToken);
             return OperationResult<SqlManagerConfig>.Success(config, "Config loaded.");
+        });
+
+    /// <summary>
+    /// Copies the config beside itself under a UTC-stamped name. The bytes are copied verbatim,
+    /// so an encrypted config stays encrypted and a locked one can still be backed up. Restoring
+    /// is deliberately manual: copy the file back over the config while the app is closed.
+    /// </summary>
+    public Task<OperationResult<string>> BackupConfigAsync(string configPath, CancellationToken cancellationToken)
+        => ExecuteAsync(async () =>
+        {
+            var source = Require(configPath, "BackupConfig requires ConfigPath.");
+            if (!File.Exists(source))
+            {
+                throw new UserInputException($"There is no config at '{source}' to back up.");
+            }
+
+            var directory = Path.GetDirectoryName(Path.GetFullPath(source)) ?? ".";
+            var name = Path.GetFileNameWithoutExtension(source);
+            var extension = Path.GetExtension(source);
+            var stamp = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+
+            var target = Path.Combine(directory, $"{name}.{stamp}{extension}");
+            for (var attempt = 2; File.Exists(target); attempt++)
+            {
+                target = Path.Combine(directory, $"{name}.{stamp}-{attempt}{extension}");
+            }
+
+            await using (var reader = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+            await using (var writer = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                await reader.CopyToAsync(writer, cancellationToken);
+            }
+
+            return OperationResult<string>.Success(target, $"Config backed up to '{target}'.");
         });
 
     public Task<OperationResult> ConfigurePasswordEncryptionAsync(string configPath, bool encryptPasswords, string encryptionPassword, CancellationToken cancellationToken)

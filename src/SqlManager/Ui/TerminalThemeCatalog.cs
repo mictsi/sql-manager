@@ -291,6 +291,15 @@ internal static class TerminalThemeCatalog
     public static IReadOnlyList<string> GetThemeNames()
         => Palettes.Keys.OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList();
 
+    /// <summary>
+    /// The web UI paints itself from these too, so a theme means the same thing in both front ends.
+    /// </summary>
+    public static IReadOnlyList<TerminalThemePalette> GetPalettes()
+        => GetThemeNames().Select(name => Palettes[name]).ToList();
+
+    public static TerminalThemePalette GetPalette(string? themeName)
+        => Palettes[NormalizeThemeName(themeName)];
+
     public static string NormalizeThemeName(string? themeName)
     {
         if (string.IsNullOrWhiteSpace(themeName))

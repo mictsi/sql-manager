@@ -75,6 +75,11 @@ internal sealed class WebUiEndpoints
             case "/api/config/init":
                 return Ok(await _service.InitializeConfigAsync(BuildOptions(CommandKind.InitConfig, body), cancellationToken));
 
+            case "/api/config/backup":
+                return Value(
+                    await _service.BackupConfigAsync(_configPath, cancellationToken),
+                    backupPath => new { backupPath });
+
             case "/api/config/save":
                 return Ok(await _service.SaveConfigAsync(_configPath, Password(), cancellationToken));
 
@@ -199,6 +204,9 @@ internal sealed class WebUiEndpoints
             case "/api/users/password":
                 return Ok(await _service.UpdatePasswordAsync(BuildOptions(CommandKind.UpdatePassword, body), cancellationToken));
 
+            case "/api/history":
+                return await BuildHistoryAsync(body, cancellationToken);
+
             case "/api/trash":
             {
                 var summary = await _service.LoadConfigSummaryAsync(_configPath, Password(), cancellationToken);
@@ -240,7 +248,8 @@ internal sealed class WebUiEndpoints
                 locked = true,
                 unlocked = _encryptionPassword.HasValue,
                 themes = TerminalThemeCatalog.GetThemeNames(),
-                providers = new[] { SqlProviders.SqlServer, SqlProviders.PostgreSql, SqlProviders.MySql }
+                palettes = BuildPalettes(),
+                providers = BuildProviders()
             });
         }
 
@@ -252,10 +261,77 @@ internal sealed class WebUiEndpoints
             locked = false,
             unlocked = _encryptionPassword.HasValue,
             themes = TerminalThemeCatalog.GetThemeNames(),
-            providers = new[] { SqlProviders.SqlServer, SqlProviders.PostgreSql, SqlProviders.MySql }
+            palettes = BuildPalettes(),
+            providers = BuildProviders()
         });
     }
 
+    private static List<object> BuildProviders()
+        => new[] { SqlProviders.SqlServer, SqlProviders.PostgreSql, SqlProviders.MySql }
+            .Select(ResultPayloads.BuildProviderPayload)
+            .ToList();
+
+    private static List<object> BuildPalettes()
+        => TerminalThemeCatalog.GetPalettes().Select(ResultPayloads.BuildPalettePayload).ToList();
+
+    /// <summary>
+    /// Reads the version history the config already records for a connection, a database, a
+    /// user, or a trash entry, narrowing by whichever of those the body names.
+    /// </summary>
+    private async Task<(int, OperationResult, object?)> BuildHistoryAsync(JsonElement body, CancellationToken cancellationToken)
+    {
+        var summary = await _service.LoadConfigSummaryAsync(_configPath, Password(), cancellationToken);
+        if (!summary.Succeeded || summary.Value is null)
+        {
+            return (400, summary, null);
+        }
+
+        var config = summary.Value;
+        var trashId = WebUiJson.GetString(body, "trashId");
+        if (trashId is not null)
+        {
+            var entry = config.Trash.FirstOrDefault(item => string.Equals(item.TrashId, trashId, StringComparison.Ordinal))
+                ?? throw new UserInputException($"Trash entry '{trashId}' was not found.");
+            return History($"{entry.EntryType} '{entry.DisplayName}'", entry.VersionHistory);
+        }
+
+        var serverIdentifier = RequireString(body, "serverIdentifier", "A server identifier is required.");
+        var server = ServerConnections.FindBySelectionKey(config.Servers, serverIdentifier)
+            ?? throw new UserInputException($"Connection '{serverIdentifier}' was not found.");
+
+        var databaseName = WebUiJson.GetString(body, "databaseName");
+        if (databaseName is null)
+        {
+            return History($"Connection '{ServerConnections.GetDisplayName(server)}'", server.VersionHistory);
+        }
+
+        var database = server.Databases.FirstOrDefault(item =>
+                string.Equals(item.DatabaseName, databaseName, StringComparison.OrdinalIgnoreCase))
+            ?? throw new UserInputException($"Database '{databaseName}' is not recorded for this connection. Sync it first.");
+
+        var userName = WebUiJson.GetString(body, "userName");
+        if (userName is null)
+        {
+            return History($"Database '{database.DatabaseName}'", database.VersionHistory);
+        }
+
+        var user = database.Users.FirstOrDefault(item =>
+                string.Equals(item.Username, userName, StringComparison.OrdinalIgnoreCase))
+            ?? throw new UserInputException($"User '{userName}' is not recorded in '{database.DatabaseName}'. Sync it first.");
+        return History($"User '{user.Username}' in '{database.DatabaseName}'", user.VersionHistory);
+    }
+
+    private static (int, OperationResult, object?) History(string subject, IReadOnlyList<EntryVersion> versionHistory)
+        => Ok(
+            OperationResult.Success(versionHistory.Count == 0
+                ? $"No version history is recorded for {subject}."
+                : $"{subject} has {versionHistory.Count} recorded version(s)."),
+            ResultPayloads.BuildHistoryPayload(subject, versionHistory));
+
+    /// <summary>
+    /// A blank admin password field is sent as nothing at all, which the service reads as
+    /// "leave the stored password alone".
+    /// </summary>
     private Task<OperationResult> UpdateServerAsync(JsonElement body, CancellationToken cancellationToken)
         => _service.UpdateServerAsync(
             _configPath,

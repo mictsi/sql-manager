@@ -31,6 +31,7 @@ internal sealed class WebUiServer : IDisposable
     private readonly byte[] _tokenBytes;
     private readonly string _token;
     private HttpListener? _listener;
+    private CancellationTokenSource? _runningOperation;
     private bool _disposed;
 
     public WebUiServer(SqlManagerService service, TerminalUi ui, WebUiLaunchOptions options)
@@ -104,9 +105,10 @@ internal sealed class WebUiServer : IDisposable
                     break;
                 }
 
-                // Each request is awaited rather than fanned out: every endpoint reads or writes
-                // the same config file, so overlapping them would race on disk.
-                await HandleRequestSafelyAsync(context, cancellationToken);
+                // Accepted concurrently so /api/cancel can be heard while a long query is
+                // still running. The config work itself stays serialized by _requestLock,
+                // because every endpoint reads or writes the same file.
+                _ = HandleRequestSafelyAsync(context, cancellationToken);
             }
         }
         finally
@@ -232,18 +234,55 @@ internal sealed class WebUiServer : IDisposable
             return;
         }
 
+        // Answered before the request lock, because the operation being cancelled is holding it.
+        if (string.Equals(path, "/api/cancel", StringComparison.Ordinal))
+        {
+            var cancelled = TryCancelRunningOperation();
+            await WriteJsonAsync(
+                context,
+                200,
+                OperationResult.Success(cancelled
+                    ? "Cancelling the running operation."
+                    : "Nothing is running."),
+                new { cancelled });
+            return;
+        }
+
         var body = await ReadBodyAsync(request);
 
         await _requestLock.WaitAsync(cancellationToken);
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Volatile.Write(ref _runningOperation, operation);
         try
         {
             var endpoints = new WebUiEndpoints(_service, _options.ConfigPath, _encryptionPassword);
-            var (status, result, data) = await endpoints.DispatchAsync(path, request.HttpMethod, body, cancellationToken);
+            var (status, result, data) = await endpoints.DispatchAsync(path, request.HttpMethod, body, operation.Token);
             await WriteJsonAsync(context, status, result, data);
         }
         finally
         {
+            Interlocked.CompareExchange(ref _runningOperation, null, operation);
             _requestLock.Release();
+        }
+    }
+
+    private bool TryCancelRunningOperation()
+    {
+        var operation = Volatile.Read(ref _runningOperation);
+        if (operation is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            operation.Cancel();
+            return true;
+        }
+        catch (ObjectDisposedException)
+        {
+            // The operation finished on its own between the read and the cancel.
+            return false;
         }
     }
 
