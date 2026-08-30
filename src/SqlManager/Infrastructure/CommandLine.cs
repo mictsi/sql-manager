@@ -6,6 +6,7 @@ internal enum CommandKind
 {
     Help,
     Version,
+    Launcher,
     Tui,
     WebUi,
     ViewConfig,
@@ -111,10 +112,10 @@ internal static class CommandLineParser
                 return OperationResult<ParsedArguments>.Success(
                     new ParsedArguments
                     {
-                        Command = CommandKind.Tui,
+                        Command = CommandKind.Launcher,
                         Options = new CommandOptions
                         {
-                            Command = CommandKind.Tui,
+                            Command = CommandKind.Launcher,
                             ConfigPath = defaultConfigPath
                         }
                     },
@@ -150,6 +151,11 @@ internal static class CommandLineParser
             if (string.IsNullOrWhiteSpace(rawCommand) && optionMap.ContainsKey("ui"))
             {
                 rawCommand = "ui";
+            }
+
+            if (string.IsNullOrWhiteSpace(rawCommand) && optionMap.ContainsKey("term"))
+            {
+                rawCommand = "term";
             }
 
             var command = ResolveCommand(rawCommand);
@@ -281,7 +287,7 @@ internal static class CommandLineParser
         {
             "help" or "h" or "?" => CommandKind.Help,
             "version" or "ver" => CommandKind.Version,
-            "tui" or "interactive" => CommandKind.Tui,
+            "tui" or "interactive" or "term" or "terminal" => CommandKind.Tui,
             "ui" or "webui" or "web" => CommandKind.WebUi,
             "viewconfig" or "status" => CommandKind.ViewConfig,
             "initconfig" => CommandKind.InitConfig,

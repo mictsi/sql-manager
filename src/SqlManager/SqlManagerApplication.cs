@@ -30,19 +30,22 @@ internal sealed class SqlManagerApplication
         }
 
         var parsed = parseResult.Value;
-        if (parsed.Command == CommandKind.Help)
+        var command = parsed.Command == CommandKind.Launcher ? ResolveLaunchMode() : parsed.Command;
+        parsed.Options.Command = command;
+
+        if (command == CommandKind.Help)
         {
             _ui.WriteHelp(defaultConfigPath);
             return 0;
         }
 
-        if (parsed.Command == CommandKind.Version)
+        if (command == CommandKind.Version)
         {
             _ui.WriteVersion();
             return 0;
         }
 
-        if (parsed.Command == CommandKind.Tui)
+        if (command == CommandKind.Tui)
         {
             if (!_ui.CanPromptInteractively)
             {
@@ -53,7 +56,7 @@ internal sealed class SqlManagerApplication
             return new TerminalGuiRunner(_service).Run(parsed.Options.ConfigPath, cancellationToken);
         }
 
-        if (parsed.Command == CommandKind.WebUi)
+        if (command == CommandKind.WebUi)
         {
             using var webUi = new WebUiServer(
                 _service,
@@ -68,6 +71,26 @@ internal sealed class SqlManagerApplication
         }
 
         return await RunCommandAsync(parsed.Options, cancellationToken);
+    }
+
+    /// <summary>
+    /// A bare invocation asks which front end to open. Redirected input has nobody to answer the
+    /// prompt, so it keeps the historical behaviour of going straight to the terminal UI.
+    /// </summary>
+    private CommandKind ResolveLaunchMode()
+    {
+        if (!_ui.CanPromptInteractively)
+        {
+            return CommandKind.Tui;
+        }
+
+        const string webChoice = "Run in Web UI (opens a browser)";
+
+        var choice = _ui.PromptSelection(
+            "How would you like to run sql-manager?",
+            ["Run in Terminal", webChoice]);
+
+        return choice == webChoice ? CommandKind.WebUi : CommandKind.Tui;
     }
 
     private async Task<int> RunTuiAsync(string configPath, CancellationToken cancellationToken)

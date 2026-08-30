@@ -18,6 +18,52 @@ public sealed class WebUiCommandLineTests
         Assert.Equal(CommandKind.WebUi, result.Value!.Command);
     }
 
+    [Theory]
+    [InlineData("-term")]
+    [InlineData("--term")]
+    [InlineData("term")]
+    [InlineData("terminal")]
+    [InlineData("tui")]
+    public void Parse_RecognizesEveryTerminalForm(string token)
+    {
+        var result = CommandLineParser.Parse([token], "sql-config.json");
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(CommandKind.Tui, result.Value!.Command);
+    }
+
+    /// <summary>
+    /// A bare invocation defers the choice to the launcher prompt rather than assuming a front end.
+    /// </summary>
+    [Fact]
+    public void Parse_LeavesAnEmptyCommandLineForTheLauncher()
+    {
+        var result = CommandLineParser.Parse([], "sql-config.json");
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(CommandKind.Launcher, result.Value!.Command);
+        Assert.Equal(CommandKind.Launcher, result.Value.Options.Command);
+        Assert.Equal("sql-config.json", result.Value.Options.ConfigPath);
+    }
+
+    [Fact]
+    public void Parse_PrefersTheWebUiWhenBothFrontEndFlagsAreGiven()
+    {
+        var result = CommandLineParser.Parse(["-ui", "-term"], "sql-config.json");
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(CommandKind.WebUi, result.Value!.Command);
+    }
+
+    [Fact]
+    public void Parse_LetsAnExplicitCommandWinOverTheTerminalFlag()
+    {
+        var result = CommandLineParser.Parse(["show-databases", "--term"], "sql-config.json");
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(CommandKind.ShowDatabases, result.Value!.Command);
+    }
+
     [Fact]
     public void Parse_DefaultsToOpeningABrowserOnAPortTheServerPicks()
     {

@@ -8,7 +8,7 @@
 - Add, edit, and remove connections; removed entries move to the trash bin instead of disappearing
 - Create and remove databases, create users, update passwords, show users and databases, and manage roles
 - Inspect a server without leaving the tool: database sizes, table listings with row counts, active sessions, and an ad-hoc query console
-- Use the CLI for scripting, the TUI for the terminal, or the browser UI with `sql-manager -ui`
+- Use the CLI for scripting, the TUI with `sql-manager -term`, or the browser UI with `sql-manager -ui`; a bare `sql-manager` asks which you want
 - Emit machine-readable output with `--json`, or trim text output to failures and data with `--quiet`
 - Configure provider-aware connection settings per server: port, admin database, SQL Server trust mode, PostgreSQL SSL mode, MySQL SSL mode, pooling, MySQL public key retrieval, and per-server timeouts
 - Protect the config at rest with Argon2id-derived encryption and AES-256-GCM, with migration support for older encrypted config formats
@@ -45,10 +45,17 @@ The web UI binds to loopback only and never listens on an external interface. Ea
 
 ## Quick Start
 
-Run the TUI:
+Choose a front end (terminal or browser) at startup:
 
 ```powershell
 dotnet run --project .\src\SqlManager\SqlManager.csproj --
+```
+
+Or go straight to one:
+
+```powershell
+dotnet run --project .\src\SqlManager\SqlManager.csproj -- -term
+dotnet run --project .\src\SqlManager\SqlManager.csproj -- -ui
 ```
 
 Show help:
@@ -167,7 +174,7 @@ Config notes:
 Current top-level commands:
 
 - `version`
-- `tui`
+- `-term` (terminal UI; also accepted as `term`, `terminal`, or `tui`)
 - `-ui` (browser UI; also accepted as `ui`, `webui`, or `web`)
 - `view-config`
 - `init-config`
@@ -349,7 +356,16 @@ Disable config encryption:
 
 ## TUI Overview
 
-Running `sql-manager` with no arguments opens the full-screen terminal UI.
+Running `sql-manager` with no arguments asks which front end you want:
+
+```
+How would you like to run sql-manager?
+
+> Run in Terminal
+  Run in Web UI (opens a browser)
+```
+
+Pick one with the arrow keys and Enter. To skip the question, start a front end directly with `sql-manager -term` or `sql-manager -ui`. When input is redirected there is nobody to answer, so the terminal UI starts as it always has.
 
 Current TUI areas include:
 
@@ -484,7 +500,7 @@ GitHub Actions note:
 
 ## Notes
 
-- The app defaults to TUI mode when started without arguments and switches to CLI mode when arguments are supplied
+- Started without arguments the app asks whether to open the terminal UI or the web UI, and switches to CLI mode when arguments are supplied
 - SQL Server role aliases accepted by the CLI include `dbowner`, `db_owner`, `dbreader`, `db_reader`, `db_datareader`, `dbwriter`, `db_writer`, and `db_datawriter`
 - PostgreSQL and MySQL/MariaDB currently support `db_owner` only; reader and writer role aliases are rejected for those targets
 - Existing encrypted configs from older versions remain readable and can be migrated to the full-file encrypted format

@@ -6,7 +6,8 @@ internal static class HelpContent
     [
         "sql-manager version",
         "sql-manager --version",
-        "sql-manager tui",
+        "sql-manager                 (no arguments: choose Terminal or Web UI)",
+        "sql-manager -term           (start the terminal UI directly; also tui)",
         "sql-manager -ui [--ui-port <port>] [--no-browser] [--encryption-password <password>]",
         "sql-manager view-config --config-path <path>",
         "sql-manager init-config --config-path <path> --server-name <server> --provider sqlserver|postgresql|mysql --admin-username <user> [--admin-password <password>] [--port <port>] [--admin-database <database>]",
@@ -47,7 +48,8 @@ internal static class HelpContent
         "Encrypted configs can be unlocked for CLI operations with --encryption-password <password>.",
         "Add --json for a single machine-readable result document, or --quiet to print only failures and data.",
         "set-user-access takes repeatable --access database=role,role pairs; an empty role list removes the user from that database.",
-        "-ui opens the browser UI on loopback only, guarded by a one-off token printed with the URL."
+        "-ui opens the browser UI on loopback only, guarded by a one-off token printed with the URL.",
+        "Running with no arguments asks which front end to open; redirected input starts the terminal UI."
     ];
 
     public static IReadOnlyList<string> GetCommandLines() => CommandLines;
