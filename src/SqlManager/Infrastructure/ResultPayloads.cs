@@ -144,6 +144,7 @@ internal static class ResultPayloads
             selectedServerName = config.SelectedServerName,
             themeName = config.ThemeName,
             encryptPasswords = config.EncryptPasswords,
+            trashRetentionDays = config.TrashRetentionDays,
             timeouts = new
             {
                 connectionTimeoutSeconds = config.Timeouts.ConnectionTimeoutSeconds,

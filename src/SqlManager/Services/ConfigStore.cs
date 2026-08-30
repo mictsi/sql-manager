@@ -125,6 +125,7 @@ internal sealed class ConfigStore
             ThemeName = root["themeName"]?.GetValue<string>() ?? TerminalThemeCatalog.DefaultThemeName,
             EncryptPasswords = root["encryptPasswords"]?.GetValue<bool>() ?? false,
             EncryptionKey = root["encryptionKey"]?.GetValue<string>() ?? string.Empty,
+            TrashRetentionDays = root["trashRetentionDays"]?.GetValue<int>() ?? 0,
             Timeouts = new SqlTimeoutConfig
             {
                 ConnectionTimeoutSeconds = root["timeouts"]?["connectionTimeoutSeconds"]?.GetValue<int>() ?? SqlTimeoutConfig.DefaultConnectionTimeoutSeconds,
@@ -373,6 +374,10 @@ internal sealed class ConfigStore
 
         config.Servers ??= [];
         config.Trash ??= [];
+        if (config.TrashRetentionDays < 0)
+        {
+            config.TrashRetentionDays = 0;
+        }
 
         var desiredSelectedServer = config.SelectedServerName;
         var usedIdentifiers = new HashSet<int>();

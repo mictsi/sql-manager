@@ -2742,14 +2742,140 @@ internal sealed class TerminalGuiRunner
         var orderedTrash = _config.Trash.OrderByDescending(entry => entry.DeletedAtUtc, StringComparer.OrdinalIgnoreCase).ToList();
         var items = orderedTrash.Select(entry => $"{entry.EntryType} | {entry.DisplayName} | deleted {entry.DeletedAtUtc}").ToList();
         var listView = CreateListView(items, 0);
-        var selection = ShowListDialog("Trash Bin", listView, "Open");
-        if (selection != 0)
+
+        var openButton = new Button { Text = "Open" };
+        var purgeOldButton = new Button { Text = "Purge Older" };
+        var emptyButton = new Button { Text = "Empty Trash" };
+        var closeButton = new Button { Text = "Back" };
+        var dialog = new Dialog
         {
-            return;
+            Title = "Trash Bin",
+            Width = 76,
+            Height = 18,
+            TabStop = TabBehavior.TabGroup
+        };
+        ApplyTheme(dialog, TerminalThemeSurface.Dialog);
+        dialog.Add(listView);
+        dialog.Buttons = [openButton, purgeOldButton, emptyButton, closeButton];
+
+        TrashEntry? chosen = null;
+        openButton.Accepting += (_, args) =>
+        {
+            args.Handled = true;
+            chosen = orderedTrash[Math.Clamp(listView.SelectedItem ?? 0, 0, orderedTrash.Count - 1)];
+            dialog.RequestStop();
+        };
+        var purged = false;
+        purgeOldButton.Accepting += (_, args) =>
+        {
+            args.Handled = true;
+            if (PurgeTrashOlderThanDays())
+            {
+                purged = true;
+                dialog.RequestStop();
+            }
+        };
+        emptyButton.Accepting += (_, args) =>
+        {
+            args.Handled = true;
+            if (EmptyTrashBin(orderedTrash.Count))
+            {
+                purged = true;
+                dialog.RequestStop();
+            }
+        };
+        closeButton.Accepting += (_, args) =>
+        {
+            args.Handled = true;
+            dialog.RequestStop();
+        };
+        ConfigureEscapeToClose(dialog, dialog.RequestStop);
+
+        listView.SetFocus();
+        RequireApp().Run(dialog);
+        dialog.Dispose();
+
+        if (purged)
+        {
+            ReloadAndRefresh();
+        }
+        else if (chosen is not null)
+        {
+            ShowTrashEntryDialog(chosen);
+        }
+    }
+
+    /// <summary>
+    /// Asks for a window, then deletes everything older than it. The default offered is the
+    /// retention window already stored in the config, and answering the prompt also saves it.
+    /// </summary>
+    private bool PurgeTrashOlderThanDays()
+    {
+        var raw = ShowInputDialog(
+            "Purge Older Entries",
+            $"Delete entries older than (days) [{_config.TrashRetentionDays}]:",
+            "Purge");
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
         }
 
-        var entry = orderedTrash[Math.Clamp(listView.SelectedItem ?? 0, 0, orderedTrash.Count - 1)];
-        ShowTrashEntryDialog(entry);
+        if (!int.TryParse(raw.Trim(), out var days) || days <= 0)
+        {
+            ShowErrorDialog("Purge Older Entries", "Enter a whole number of days greater than zero.");
+            return false;
+        }
+
+        if (ShowChoiceDialog(
+                "Purge Older Entries",
+                $"Delete every trash entry older than {days} day(s) for good?"
+                    + Environment.NewLine
+                    + "The passwords those entries were holding go with them.",
+                TerminalThemeSurface.Error,
+                "Cancel",
+                "Delete") != 1)
+        {
+            return false;
+        }
+
+        var retention = WaitForTaskCompletion(
+            _service.UpdateTrashRetentionAsync(_configPath, days, GetConfigEncryptionPassword(), _cancellationToken),
+            "Purge Older Entries",
+            "Saving the retention window...");
+        if (!retention.Succeeded)
+        {
+            ShowResult(retention);
+            return false;
+        }
+
+        var result = WaitForTaskCompletion(
+            _service.PurgeTrashAsync(_configPath, null, days, GetConfigEncryptionPassword(), _cancellationToken),
+            "Purge Older Entries",
+            "Deleting expired trash entries...");
+        ShowResult(result);
+        return result.Succeeded;
+    }
+
+    private bool EmptyTrashBin(int entryCount)
+    {
+        if (ShowChoiceDialog(
+                "Empty Trash",
+                $"Delete all {entryCount} trash entry(ies) for good?"
+                    + Environment.NewLine
+                    + "Nothing here can be restored afterwards, and their stored passwords go with them.",
+                TerminalThemeSurface.Error,
+                "Cancel",
+                "Delete") != 1)
+        {
+            return false;
+        }
+
+        var result = WaitForTaskCompletion(
+            _service.PurgeTrashAsync(_configPath, null, null, GetConfigEncryptionPassword(), _cancellationToken),
+            "Empty Trash",
+            "Emptying the trash bin...");
+        ShowResult(result);
+        return result.Succeeded;
     }
 
     private void ShowTrashEntryDialog(TrashEntry entry)
@@ -2766,6 +2892,7 @@ internal sealed class TerminalGuiRunner
         ]);
 
         var recoverButton = new Button { Text = "Recover" };
+        var deleteButton = new Button { Text = "Delete Forever" };
         var versionHistoryButton = new Button { Text = "See Version History" };
         var closeButton = new Button { Text = "Close" };
         var dialog = new Dialog
@@ -2783,7 +2910,7 @@ internal sealed class TerminalGuiRunner
         textView.Width = Dim.Fill();
         textView.Height = Dim.Fill(1);
         dialog.Add(textView);
-        dialog.Buttons = [recoverButton, versionHistoryButton, closeButton];
+        dialog.Buttons = [recoverButton, deleteButton, versionHistoryButton, closeButton];
 
         recoverButton.Accepting += (_, args) =>
         {
@@ -2792,6 +2919,32 @@ internal sealed class TerminalGuiRunner
                 _service.RestoreTrashItemAsync(_configPath, entry.TrashId, GetConfigEncryptionPassword(), _cancellationToken),
                 "Recover Trash Entry",
                 "Restoring entry from trash...");
+            ShowResult(result);
+            if (result.Succeeded)
+            {
+                dialog.RequestStop();
+                ReloadAndRefresh();
+            }
+        };
+        deleteButton.Accepting += (_, args) =>
+        {
+            args.Handled = true;
+            if (ShowChoiceDialog(
+                    "Delete Trash Entry",
+                    $"Delete '{entry.DisplayName}' from the trash bin for good?"
+                        + Environment.NewLine
+                        + "This is the last copy of anything it was holding, including stored passwords.",
+                    TerminalThemeSurface.Error,
+                    "Cancel",
+                    "Delete") != 1)
+            {
+                return;
+            }
+
+            var result = WaitForTaskCompletion(
+                _service.PurgeTrashAsync(_configPath, entry.TrashId, null, GetConfigEncryptionPassword(), _cancellationToken),
+                "Delete Trash Entry",
+                "Deleting entry for good...");
             ShowResult(result);
             if (result.Succeeded)
             {

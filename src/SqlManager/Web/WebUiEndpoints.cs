@@ -223,6 +223,23 @@ internal sealed class WebUiEndpoints
                     new { trash = trash.Select(ResultPayloads.BuildTrashPayload).ToList() });
             }
 
+            case "/api/trash/purge":
+                return Value(
+                    await _service.PurgeTrashAsync(
+                        _configPath,
+                        WebUiJson.GetString(body, "trashId"),
+                        WebUiJson.GetInt(body, "olderThanDays"),
+                        Password(),
+                        cancellationToken),
+                    purged => new { purged });
+
+            case "/api/trash/retention":
+                return Ok(await _service.UpdateTrashRetentionAsync(
+                    _configPath,
+                    WebUiJson.GetInt(body, "retentionDays") ?? 0,
+                    Password(),
+                    cancellationToken));
+
             case "/api/trash/restore":
                 return Ok(await _service.RestoreTrashItemAsync(
                     _configPath,

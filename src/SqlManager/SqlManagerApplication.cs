@@ -220,6 +220,25 @@ internal sealed class SqlManagerApplication
                 return RenderResult(
                     await _service.RestoreTrashItemAsync(options.ConfigPath, RequireTrashId(options), options.EncryptionPassword, cancellationToken),
                     options);
+            case CommandKind.PurgeTrash:
+                return RenderValueResult(
+                    await _service.PurgeTrashAsync(
+                        options.ConfigPath,
+                        options.TrashId,
+                        ResolvePurgeWindow(options),
+                        options.EncryptionPassword,
+                        cancellationToken),
+                    options,
+                    purged => new { purged },
+                    _ => { });
+            case CommandKind.SetTrashRetention:
+                return RenderResult(
+                    await _service.UpdateTrashRetentionAsync(
+                        options.ConfigPath,
+                        RequireRetentionDays(options),
+                        options.EncryptionPassword,
+                        cancellationToken),
+                    options);
             case CommandKind.SetTheme:
                 return RenderResult(
                     await _service.UpdateThemePreferenceAsync(options.ConfigPath, options.EncryptionPassword, RequireThemeName(options), cancellationToken),
@@ -378,6 +397,31 @@ internal sealed class SqlManagerApplication
             ? throw new UserInputException("TrashId is required for this command.")
             : options.TrashId!;
 
+    /// <summary>
+    /// Emptying the whole bin has to be asked for by name. Without that, a bare 'purge-trash'
+    /// typo would delete every recoverable entry along with the passwords each one holds.
+    /// </summary>
+    private static int? ResolvePurgeWindow(CommandOptions options)
+    {
+        if (!string.IsNullOrWhiteSpace(options.TrashId))
+        {
+            return null;
+        }
+
+        if (options.PurgeAllTrash)
+        {
+            return null;
+        }
+
+        return options.OlderThanDays
+            ?? throw new UserInputException(
+                "Choose what to delete: --trash-id <id>, --older-than-days <days>, or --all to empty the bin.");
+    }
+
+    private static int RequireRetentionDays(CommandOptions options)
+        => options.TrashRetentionDays
+            ?? throw new UserInputException("RetentionDays is required for this command.");
+
     private static string RequireThemeName(CommandOptions options)
         => string.IsNullOrWhiteSpace(options.ThemeName)
             ? throw new UserInputException("ThemeName is required for this command.")
@@ -454,6 +498,7 @@ internal sealed class SqlManagerApplication
     {
         if (options.Command is CommandKind.Help or CommandKind.Tui or CommandKind.ViewConfig or CommandKind.SelectServer
             or CommandKind.RemoveServer or CommandKind.SetTheme or CommandKind.ShowTrash or CommandKind.RestoreTrash
+            or CommandKind.PurgeTrash or CommandKind.SetTrashRetention
             or CommandKind.EnableConfigEncryption or CommandKind.DisableConfigEncryption or CommandKind.MigrateConfigEncryptionFormat)
         {
             return;

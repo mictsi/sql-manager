@@ -20,6 +20,8 @@ internal static class HelpContent
         "sql-manager set-theme --theme-name <theme>",
         "sql-manager show-trash",
         "sql-manager restore-trash --trash-id <id>",
+        "sql-manager purge-trash --trash-id <id> | --older-than-days <days> | --all",
+        "sql-manager set-trash-retention --retention-days <days>",
         "sql-manager show-databases --admin-password <password>",
         "sql-manager show-database-sizes --admin-password <password> [--max-rows <count>]",
         "sql-manager show-tables --database-name <database> --admin-password <password> [--max-rows <count>]",
@@ -48,6 +50,8 @@ internal static class HelpContent
         "Encrypted configs can be unlocked for CLI operations with --encryption-password <password>.",
         "Add --json for a single machine-readable result document, or --quiet to print only failures and data.",
         "set-user-access takes repeatable --access database=role,role pairs; an empty role list removes the user from that database.",
+        "purge-trash deletes for good, including the passwords the entry was holding; emptying the whole bin needs --all.",
+        "set-trash-retention only remembers a default window for purge-trash; nothing is ever deleted on its own.",
         "-ui opens the browser UI on loopback only, guarded by a one-off token printed with the URL.",
         "Running with no arguments asks which front end to open; redirected input starts the terminal UI."
     ];

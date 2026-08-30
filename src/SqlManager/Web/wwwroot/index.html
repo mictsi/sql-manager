@@ -285,7 +285,20 @@
     <div class="card" id="configForms"></div>
     <div class="card">
       <h2>Trash bin</h2>
-      <p class="hint">Removed connections, databases, and users are recoverable from here.</p>
+      <p class="hint">Removed connections, databases, and users are recoverable from here. An entry
+        keeps the passwords the config was holding for whatever was removed, so entries left here
+        keep those secrets in the config file. Deleting one is permanent.</p>
+      <div class="row">
+        <div class="field">
+          <label for="retentionDays">Purge entries older than (days)</label>
+          <input id="retentionDays" type="number" min="0" placeholder="0">
+          <div class="fieldhint">Remembered as the default for the purge button. Nothing is ever
+            deleted on its own — 0 means keep everything until you say otherwise.</div>
+        </div>
+        <button class="act ghost" id="saveRetentionBtn">Save default</button>
+        <button class="act danger" id="purgeOldBtn">Purge older entries</button>
+        <button class="act danger" id="emptyTrashBtn">Empty trash</button>
+      </div>
       <div id="trashTable"></div>
     </div>
   </section>
@@ -1294,6 +1307,13 @@
           } }),
           el("button", { class: "act ghost", text: "History", onclick: function () {
             openHistory("Trash history: " + entry.displayName, { trashId: entry.trashId });
+          } }),
+          el("button", { class: "act danger", text: "Delete", onclick: function (e) {
+            if (!confirm("Delete '" + entry.displayName + "' from the trash bin for good?\n\n"
+                + "This is the last copy of anything it was holding, including stored passwords.")) { return; }
+            runButton(e.target, function () {
+              return api("/api/trash/purge", { trashId: entry.trashId }, { label: "purge trash" }).then(refresh);
+            });
           } })
         ])
       ]);
@@ -1709,6 +1729,34 @@
     if (confirm("Stop the web UI server?")) { api("/api/shutdown", {}, { label: "shutdown" }); }
   });
   $("clearActivityBtn").addEventListener("click", function () { state.activity = []; renderActivity(); });
+  $("saveRetentionBtn").addEventListener("click", function (e) {
+    runButton(e.target, function () {
+      return api("/api/trash/retention",
+        { retentionDays: Number($("retentionDays").value) || 0 },
+        { label: "trash retention" }).then(refresh);
+    });
+  });
+  $("purgeOldBtn").addEventListener("click", function (e) {
+    var days = Number($("retentionDays").value) || 0;
+    if (!days) {
+      toast({ message: "Set a number of days first, or use Empty trash to delete everything." }, false);
+      $("retentionDays").focus();
+      return;
+    }
+    if (!confirm("Delete every trash entry older than " + days + " day(s) for good?\n\n"
+        + "Their stored passwords go with them.")) { return; }
+    runButton(e.target, function () {
+      return api("/api/trash/purge", { olderThanDays: days }, { label: "purge trash" }).then(refresh);
+    });
+  });
+  $("emptyTrashBtn").addEventListener("click", function (e) {
+    if (!state.trash.length) { toast({ message: "The trash bin is already empty." }, false); return; }
+    if (!confirm("Delete all " + state.trash.length + " trash entry(ies) for good?\n\n"
+        + "Nothing here can be restored afterwards, and their stored passwords go with them.")) { return; }
+    runButton(e.target, function () {
+      return api("/api/trash/purge", {}, { label: "empty trash" }).then(refresh);
+    });
+  });
   $("backupBtn").addEventListener("click", function (e) {
     runButton(e.target, async function () {
       var payload = await api("/api/config/backup", {}, { label: "backup config" });
@@ -1776,6 +1824,12 @@
         el("strong", { text: "This config is encrypted and locked. " }),
         el("span", { text: "Reads work, but every write will be refused until you unlock it below." })
       ]));
+    }
+
+    if (document.activeElement !== $("retentionDays")) {
+      $("retentionDays").value = state.config && state.config.trashRetentionDays
+        ? String(state.config.trashRetentionDays)
+        : "";
     }
 
     var themeSelect = $("themeSelect");

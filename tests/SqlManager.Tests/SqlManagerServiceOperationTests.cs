@@ -449,6 +449,157 @@ public sealed class SqlManagerServiceOperationTests
         Assert.Empty(stored.Trash);
     }
 
+    [Fact]
+    public async Task PurgeTrashAsync_DeletesOneEntryAndLeavesTheRestRecoverable()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync(config =>
+        {
+            config.Trash.Add(Trashed("keep-me", DateTimeOffset.UtcNow));
+            config.Trash.Add(Trashed("delete-me", DateTimeOffset.UtcNow));
+        });
+
+        var target = fixture.LoadedTrashId("delete-me");
+
+        var result = await fixture.Service.PurgeTrashAsync(
+            fixture.ConfigPath, target, null, null, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(1, result.Value);
+
+        var stored = await fixture.LoadAsync();
+        Assert.Equal("keep-me", Assert.Single(stored.Trash).DisplayName);
+    }
+
+    [Fact]
+    public async Task PurgeTrashAsync_FailsForAnUnknownTrashId()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync(config =>
+            config.Trash.Add(Trashed("keep-me", DateTimeOffset.UtcNow)));
+
+        var result = await fixture.Service.PurgeTrashAsync(
+            fixture.ConfigPath, "not-a-real-id", null, null, TestContext.Current.CancellationToken);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("was not found", result.Message, StringComparison.OrdinalIgnoreCase);
+
+        var stored = await fixture.LoadAsync();
+        Assert.Single(stored.Trash);
+    }
+
+    [Fact]
+    public async Task PurgeTrashAsync_EmptiesTheBinWhenNoWindowIsGiven()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync(config =>
+        {
+            config.Trash.Add(Trashed("old", DateTimeOffset.UtcNow.AddDays(-90)));
+            config.Trash.Add(Trashed("new", DateTimeOffset.UtcNow));
+        });
+
+        var result = await fixture.Service.PurgeTrashAsync(
+            fixture.ConfigPath, null, null, null, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(2, result.Value);
+
+        var stored = await fixture.LoadAsync();
+        Assert.Empty(stored.Trash);
+    }
+
+    [Fact]
+    public async Task PurgeTrashAsync_KeepsEntriesInsideTheRetentionWindow()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync(config =>
+        {
+            config.Trash.Add(Trashed("old", DateTimeOffset.UtcNow.AddDays(-40)));
+            config.Trash.Add(Trashed("recent", DateTimeOffset.UtcNow.AddDays(-2)));
+        });
+
+        var result = await fixture.Service.PurgeTrashAsync(
+            fixture.ConfigPath, null, 30, null, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(1, result.Value);
+
+        var stored = await fixture.LoadAsync();
+        Assert.Equal("recent", Assert.Single(stored.Trash).DisplayName);
+    }
+
+    [Fact]
+    public async Task PurgeTrashAsync_KeepsAnEntryWhoseTimestampCannotBeRead()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync(config =>
+        {
+            var undated = Trashed("undated", DateTimeOffset.UtcNow.AddDays(-90));
+            undated.DeletedAtUtc = "not a timestamp";
+            config.Trash.Add(undated);
+        });
+
+        var result = await fixture.Service.PurgeTrashAsync(
+            fixture.ConfigPath, null, 1, null, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(0, result.Value);
+
+        var stored = await fixture.LoadAsync();
+        Assert.Equal("undated", Assert.Single(stored.Trash).DisplayName);
+    }
+
+    [Fact]
+    public async Task PurgeTrashAsync_RejectsANegativeRetentionWindow()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync(config =>
+            config.Trash.Add(Trashed("keep-me", DateTimeOffset.UtcNow.AddDays(-90))));
+
+        var result = await fixture.Service.PurgeTrashAsync(
+            fixture.ConfigPath, null, -1, null, TestContext.Current.CancellationToken);
+
+        Assert.False(result.Succeeded);
+
+        var stored = await fixture.LoadAsync();
+        Assert.Single(stored.Trash);
+    }
+
+    [Fact]
+    public async Task UpdateTrashRetentionAsync_RemembersTheWindowWithoutDeletingAnything()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync(config =>
+            config.Trash.Add(Trashed("old", DateTimeOffset.UtcNow.AddDays(-90))));
+
+        var result = await fixture.Service.UpdateTrashRetentionAsync(
+            fixture.ConfigPath, 30, null, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Message);
+
+        var stored = await fixture.LoadAsync();
+        Assert.Equal(30, stored.TrashRetentionDays);
+        Assert.Single(stored.Trash);
+    }
+
+    [Fact]
+    public async Task UpdateTrashRetentionAsync_RejectsANegativeWindow()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+
+        var result = await fixture.Service.UpdateTrashRetentionAsync(
+            fixture.ConfigPath, -1, null, TestContext.Current.CancellationToken);
+
+        Assert.False(result.Succeeded);
+
+        var stored = await fixture.LoadAsync();
+        Assert.Equal(0, stored.TrashRetentionDays);
+    }
+
+    private static TrashEntry Trashed(string displayName, DateTimeOffset deletedAt)
+        => new()
+        {
+            EntryType = "database",
+            EntryId = displayName,
+            DisplayName = displayName,
+            ParentServerName = "1",
+            DeletedAtUtc = deletedAt.ToString("O"),
+            PayloadJson = "{}"
+        };
+
     private sealed class ConfigFixture : IAsyncDisposable
     {
         private readonly string _directory;
@@ -495,6 +646,9 @@ public sealed class SqlManagerServiceOperationTests
 
         public Task<SqlManagerConfig> LoadAsync()
             => new ConfigStore().LoadAsync(ConfigPath, TestContext.Current.CancellationToken);
+
+        public string LoadedTrashId(string displayName)
+            => LoadAsync().GetAwaiter().GetResult().Trash.Single(entry => entry.DisplayName == displayName).TrashId;
 
         public ValueTask DisposeAsync()
         {

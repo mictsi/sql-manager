@@ -140,6 +140,9 @@ public sealed class CommandLineParserTests
     [InlineData("test-connection", nameof(CommandKind.TestConnection))]
     [InlineData("show-trash", nameof(CommandKind.ShowTrash))]
     [InlineData("restore-trash", nameof(CommandKind.RestoreTrash))]
+    [InlineData("purge-trash", nameof(CommandKind.PurgeTrash))]
+    [InlineData("empty-trash", nameof(CommandKind.PurgeTrash))]
+    [InlineData("set-trash-retention", nameof(CommandKind.SetTrashRetention))]
     [InlineData("set-theme", nameof(CommandKind.SetTheme))]
     [InlineData("show-tables", nameof(CommandKind.ShowTables))]
     [InlineData("show-database-sizes", nameof(CommandKind.ShowDatabaseSizes))]
@@ -295,5 +298,47 @@ public sealed class CommandLineParserTests
 
         Assert.True(result.Succeeded, result.Message);
         Assert.Equal(configPath, result.Value!.Options.ConfigPath);
+    }
+
+    [Fact]
+    public void Parse_ReadsPurgeTrashSelectors()
+    {
+        var single = CommandLineParser.Parse(["purge-trash", "--trash-id", "abc123"], "sql-config.json");
+        Assert.True(single.Succeeded, single.Message);
+        Assert.Equal("abc123", single.Value!.Options.TrashId);
+        Assert.Null(single.Value.Options.OlderThanDays);
+        Assert.False(single.Value.Options.PurgeAllTrash);
+
+        var window = CommandLineParser.Parse(["purge-trash", "--older-than-days", "30"], "sql-config.json");
+        Assert.True(window.Succeeded, window.Message);
+        Assert.Equal(30, window.Value!.Options.OlderThanDays);
+
+        var all = CommandLineParser.Parse(["purge-trash", "--all"], "sql-config.json");
+        Assert.True(all.Succeeded, all.Message);
+        Assert.True(all.Value!.Options.PurgeAllTrash);
+    }
+
+    [Fact]
+    public void Parse_RejectsAnOlderThanWindowOfZeroOrLess()
+    {
+        var result = CommandLineParser.Parse(["purge-trash", "--older-than-days", "0"], "sql-config.json");
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(2, result.ExitCode);
+    }
+
+    [Fact]
+    public void Parse_KeepsZeroAsAValidTrashRetentionWindow()
+    {
+        var zero = CommandLineParser.Parse(["set-trash-retention", "--retention-days", "0"], "sql-config.json");
+        Assert.True(zero.Succeeded, zero.Message);
+        Assert.Equal(0, zero.Value!.Options.TrashRetentionDays);
+
+        var thirty = CommandLineParser.Parse(["set-trash-retention", "--retention-days", "30"], "sql-config.json");
+        Assert.True(thirty.Succeeded, thirty.Message);
+        Assert.Equal(30, thirty.Value!.Options.TrashRetentionDays);
+
+        var negative = CommandLineParser.Parse(["set-trash-retention", "--retention-days", "-1"], "sql-config.json");
+        Assert.False(negative.Succeeded);
     }
 }

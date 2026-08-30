@@ -138,6 +138,96 @@ internal sealed class SqlManagerService
             return OperationResult.Success("Encrypted config format migrated.", "The config now uses full-file encryption at rest.");
         });
 
+    /// <summary>
+    /// Deletes trash entries for good. This is the only way anything leaves the trash bin
+    /// without being restored, which matters because an entry carries the passwords the config
+    /// was holding for whatever was removed. Nothing here runs on its own.
+    /// </summary>
+    /// <param name="trashId">One entry to delete, or null for every entry that qualifies.</param>
+    /// <param name="olderThanDays">Keep entries newer than this many days; null purges regardless of age.</param>
+    public Task<OperationResult<int>> PurgeTrashAsync(
+        string configPath,
+        string? trashId,
+        int? olderThanDays,
+        string? encryptionPassword,
+        CancellationToken cancellationToken)
+        => ExecuteAsync(async () =>
+        {
+            var config = await LoadEditableConfigAsync(configPath, encryptionPassword, cancellationToken);
+            if (config.Trash.Count == 0)
+            {
+                return OperationResult<int>.Success(0, "The trash bin is already empty.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(trashId))
+            {
+                var entry = config.Trash.FirstOrDefault(item => item.TrashId.Equals(trashId, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new UserInputException("Trash item was not found.");
+
+                config.Trash = config.Trash.Where(item => !ReferenceEquals(item, entry)).ToList();
+                await SaveEditableConfigAsync(configPath, config, encryptionPassword, cancellationToken);
+                return OperationResult<int>.Success(
+                    1,
+                    $"Deleted '{entry.DisplayName}' from the trash bin for good.");
+            }
+
+            if (olderThanDays is < 0)
+            {
+                throw new UserInputException("The retention window cannot be negative.");
+            }
+
+            var doomed = olderThanDays is null or 0
+                ? config.Trash.ToList()
+                : config.Trash.Where(item => IsOlderThan(item, olderThanDays!.Value)).ToList();
+            if (doomed.Count == 0)
+            {
+                return OperationResult<int>.Success(
+                    0,
+                    $"No trash entries are older than {olderThanDays} day(s).");
+            }
+
+            config.Trash = config.Trash.Where(item => !doomed.Contains(item)).ToList();
+            await SaveEditableConfigAsync(configPath, config, encryptionPassword, cancellationToken);
+
+            var message = olderThanDays is null or 0
+                ? $"Emptied the trash bin, deleting {doomed.Count} entry(ies) for good."
+                : $"Deleted {doomed.Count} trash entry(ies) older than {olderThanDays} day(s) for good.";
+            return OperationResult<int>.Success(doomed.Count, message);
+        });
+
+    /// <summary>
+    /// An entry whose timestamp cannot be read is never treated as expired, because guessing
+    /// its age would mean deleting something that cannot be recovered.
+    /// </summary>
+    private static bool IsOlderThan(TrashEntry entry, int days)
+        => DateTimeOffset.TryParse(
+               entry.DeletedAtUtc,
+               CultureInfo.InvariantCulture,
+               DateTimeStyles.RoundtripKind,
+               out var deletedAt)
+           && deletedAt < DateTimeOffset.UtcNow.AddDays(-days);
+
+    public Task<OperationResult> UpdateTrashRetentionAsync(
+        string configPath,
+        int retentionDays,
+        string? encryptionPassword,
+        CancellationToken cancellationToken)
+        => ExecuteAsync(async () =>
+        {
+            if (retentionDays < 0)
+            {
+                throw new UserInputException("The retention window cannot be negative.");
+            }
+
+            var config = await LoadEditableConfigAsync(configPath, encryptionPassword, cancellationToken);
+            config.TrashRetentionDays = retentionDays;
+            await SaveEditableConfigAsync(configPath, config, encryptionPassword, cancellationToken);
+
+            return OperationResult.Success(retentionDays == 0
+                ? "Trash entries are kept until they are deleted by hand."
+                : $"Purging the trash bin will now default to entries older than {retentionDays} day(s).");
+        });
+
     public Task<OperationResult> RestoreTrashItemAsync(string configPath, string trashId, string? encryptionPassword, CancellationToken cancellationToken)
         => ExecuteAsync(async () =>
         {
@@ -1369,6 +1459,7 @@ END
             EncryptPasswords = source.EncryptPasswords,
             EncryptionKey = source.EncryptionKey,
             EncryptedPayload = source.EncryptedPayload,
+            TrashRetentionDays = source.TrashRetentionDays,
             Timeouts = new SqlTimeoutConfig
             {
                 ConnectionTimeoutSeconds = source.Timeouts.ConnectionTimeoutSeconds,

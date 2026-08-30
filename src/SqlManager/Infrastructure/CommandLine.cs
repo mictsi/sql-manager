@@ -20,6 +20,8 @@ internal enum CommandKind
     SetTheme,
     ShowTrash,
     RestoreTrash,
+    PurgeTrash,
+    SetTrashRetention,
     ShowDatabases,
     ShowDatabaseSizes,
     ShowTables,
@@ -85,6 +87,9 @@ internal sealed class CommandOptions
     public string? Query { get; set; }
     public int? MaxRows { get; set; }
     public string? TrashId { get; set; }
+    public int? OlderThanDays { get; set; }
+    public bool PurgeAllTrash { get; set; }
+    public int? TrashRetentionDays { get; set; }
     public string? ThemeName { get; set; }
     public int? UiPort { get; set; }
     public bool OpenBrowser { get; set; } = true;
@@ -178,6 +183,8 @@ internal static class CommandLineParser
             var allowPublicKeyRetrieval = ParseNullableBool(GetSingleOrDefault(optionMap, null, "allowpublickeyretrieval", "allowpublickey"), "AllowPublicKeyRetrieval must be true or false.");
             var maxRows = ParseNullableInt(GetSingleOrDefault(optionMap, null, "maxrows", "top"), "MaxRows must be a positive integer.");
             var uiPort = ParseNullableInt(GetSingleOrDefault(optionMap, null, "uiport", "webport"), "UI port must be a positive integer.");
+            var olderThanDays = ParseNullableInt(GetSingleOrDefault(optionMap, null, "olderthandays", "olderthan"), "OlderThanDays must be a positive integer.");
+            var trashRetentionDays = ParseNullableNonNegativeInt(GetSingleOrDefault(optionMap, null, "retentiondays", "trashretentiondays", "retention"), "RetentionDays cannot be negative.");
             var outputFormat = ParseOutputFormat(optionMap);
             var query = ParseQuery(optionMap);
             var databaseRoleAssignments = ParseDatabaseRoleAssignments(optionMap);
@@ -214,6 +221,9 @@ internal static class CommandLineParser
                     Query = query,
                     MaxRows = maxRows,
                     TrashId = GetSingleOrDefault(optionMap, null, "trashid", "entryid"),
+                    OlderThanDays = olderThanDays,
+                    PurgeAllTrash = optionMap.ContainsKey("all") || optionMap.ContainsKey("alltrash") || optionMap.ContainsKey("emptytrash"),
+                    TrashRetentionDays = trashRetentionDays,
                     ThemeName = GetSingleOrDefault(optionMap, null, "themename", "theme"),
                     UiPort = uiPort,
                     OpenBrowser = !optionMap.ContainsKey("nobrowser"),
@@ -300,6 +310,8 @@ internal static class CommandLineParser
             "settheme" => CommandKind.SetTheme,
             "showtrash" or "viewtrash" => CommandKind.ShowTrash,
             "restoretrash" or "recovertrash" => CommandKind.RestoreTrash,
+            "purgetrash" or "emptytrash" or "deletetrash" => CommandKind.PurgeTrash,
+            "settrashretention" or "trashretention" => CommandKind.SetTrashRetention,
             "showdatabases" => CommandKind.ShowDatabases,
             "showdatabasesizes" or "databasesizes" => CommandKind.ShowDatabaseSizes,
             "showtables" => CommandKind.ShowTables,
@@ -487,6 +499,25 @@ internal static class CommandLineParser
         }
 
         if (!int.TryParse(rawValue, out var value) || value <= 0)
+        {
+            throw new InvalidOperationException(errorMessage);
+        }
+
+        return value;
+    }
+
+    /// <summary>
+    /// Zero is a meaningful retention window — it means keep everything — so this accepts it
+    /// where <see cref="ParseNullableInt"/> would reject it.
+    /// </summary>
+    private static int? ParseNullableNonNegativeInt(string? rawValue, string errorMessage)
+    {
+        if (string.IsNullOrWhiteSpace(rawValue))
+        {
+            return null;
+        }
+
+        if (!int.TryParse(rawValue, out var value) || value < 0)
         {
             throw new InvalidOperationException(errorMessage);
         }

@@ -54,6 +54,13 @@ internal sealed class SqlManagerConfig
     [JsonIgnore]
     public string EncryptedPayload { get; set; } = string.Empty;
     public SqlTimeoutConfig Timeouts { get; set; } = new();
+
+    /// <summary>
+    /// How many days of trash the operator wants to keep, remembered so the purge action has a
+    /// default. Nothing is ever deleted on its own: zero means keep everything, and any value
+    /// only takes effect when a purge is actually asked for.
+    /// </summary>
+    public int TrashRetentionDays { get; set; }
     public List<ServerConfig> Servers { get; set; } = [];
     public List<TrashEntry> Trash { get; set; } = [];
 }
