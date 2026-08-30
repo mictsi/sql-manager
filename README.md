@@ -253,6 +253,8 @@ Sync the selected server into config:
 .\sql-manager.exe sync-server --admin-password "Secret123!"
 ```
 
+Sync merges rather than rebuilds. Databases and users the server reports are updated in place, keeping their entry ids, version history, and the passwords the config is holding for them. Newly seen ones are added. Anything the server no longer reports is moved to the trash bin rather than dropped, because the config is the only place a user's password is written down; the result says how many entries moved.
+
 Create a database:
 
 ```powershell
@@ -401,16 +403,85 @@ Options:
 - `--encryption-password <password>` unlocks an encrypted config at startup instead of unlocking from the Session panel
 - `--config-path <path>` picks the config, exactly as it does for every other command
 
-Panels mirror the TUI: **Connections** (select, add, edit, remove, sync, test), **Databases** (list, sizes, tables, active sessions, create, remove), **Users** (show, create, set access, roles, test login, remove, update password), **Query** (Ctrl+Enter runs the statement), and **Config** (unlock/lock, save, theme, encryption, trash bin).
+Panels mirror the TUI: **Connections** (select, add, edit, remove, sync, test, history), **Databases** (list, sizes, tables, active sessions, create, remove), **Users** (show, create, set access, roles, test login, remove, update password), **Query** (Ctrl+Enter runs the statement), **Activity** (what this page has run), and **Config** (unlock/lock, save, theme, encryption, trash bin).
+
+A context bar sits under the tabs and holds the choice every panel works against:
+
+- **Connection** lists the configured connections. Picking one selects it in the config, exactly as the **Select** button on the Connections tab does
+- **Database** offers the databases of that connection and accepts a name you type. The list comes from the server, falling back to the databases already recorded in the config; **Reload databases** re-reads it from the server
+- The summary beside them, and a line on the Databases, Users, and Query panels, names the connection, provider, host, admin user, and database in play, so a result is never read against the wrong server
+
+Users, List tables, Query, and every database field in an action form inherit that choice, so a database is named once rather than retyped on each panel. A query with no database chosen runs against the connection's admin database, which the Query panel says outright. The chosen database is per connection and lives in the browser tab, not the config.
+
+Switching connections tests it once, quietly, and reports the outcome in the header pill next to the config path. Click that pill to test again. A connection that does not answer is not asked for its database list, so a bad admin password shows up on arrival rather than three clicks later.
+
+### Adding and editing a connection
+
+The connection form is shaped by the provider you pick, and re-shapes itself when you change it:
+
+- **SQL Server** offers a **TLS mode** dropdown — `Encrypt=False, Trust=False`, `Encrypt=True, Trust=True`, or `Encrypt=Strict, Trust=False`
+- **PostgreSQL** offers an **SSL mode** dropdown — Prefer, Require, Disable, VerifyCA, VerifyFull — plus a pooling toggle
+- **MySQL / MariaDB** offers its own **SSL mode** list plus pooling and **Allow public key retrieval**
+
+The choices come from the same normalizers the save validates against, so the form cannot offer a value the save would reject. Every field carries a note saying what it means and what blank does: the default port and admin database for that provider, host examples including a named SQL Server instance, what each TLS level actually enforces, and the timeout the config falls back to. Switching provider keeps whatever you have already typed.
+
+**Editing shows what is stored** — provider, port, admin database, TLS or SSL mode, pooling, and timeouts all come back as saved. The admin password box stays blank and says so: leaving it blank keeps the stored password, and typing one replaces it. Clearing one on purpose means sending an empty password, which `update-server --admin-password ""` does.
+
+### Backing up the config
+
+**Config → Backup** writes a copy of the config beside it, stamped with the UTC time it was taken:
+
+```
+sql-config.20260830T125233Z.json
+```
+
+The copy is byte for byte, so an encrypted config stays encrypted, and a locked config can still be backed up. Nothing is overwritten: each click writes a new file.
+
+**Restoring is manual.** Stop sql-manager, copy the backup over `sql-config.json` under that exact name, and start it again. This is separate from the one-deep `sql-config.json.bak` that every save leaves behind, which the next save overwrites — a stamped backup is the one that survives. Backups hold the same secrets as the config, so keep them where you would be willing to keep the config itself.
+
+### Removing a user
+
+The **Scope** on the remove-user form decides how far the removal reaches:
+
+- **Database** removes the user only from the databases listed on the form
+- **Server** drops the login itself, which reaches every database on that connection whatever the list says. The API also accepts `Both`, which does the same thing as `Server`
+
+The form opens on **Database**, and a **Remove** button on a user row opens it scoped to that row's database. Choosing **Server** asks for confirmation first, because the config entries go to the trash bin but the changes on the server cannot be undone. Dropping a database asks in the same way.
+
+### Working with results
+
+Every result table carries the same tools: a filter box, click-to-sort headers (numeric where the column is numeric), **Copy CSV**, **Download CSV**, and a line saying how many rows are shown, how long the call took, and whether the row limit truncated it.
+
+Results are also where the work happens:
+
+- **List databases** gives each row **Use** (adopt it as the chosen database), **Tables**, **Users**, **History**, and **Drop**
+- **Show users** gives each row **Roles**, **Password**, **Test login**, **History**, and **Remove**, each opening the matching form already filled in for that user and database
+
+**History** reads the version history the config records for a connection, a database, a user, or a trash entry — the same history the TUI shows, and the only other place it is readable. Version details name what changed; passwords appear as a state word, never a value.
+
+### Query console
+
+- **Ctrl+Enter** runs. With text selected, only the selection runs, and the result says so
+- **Ctrl+Up** and **Ctrl+Down** walk the history, which also sits in a dropdown. The last 25 statements are kept in the browser tab; a statement that was refused is not among them
+- **Confirm writes and drops** (on by default) asks before anything that writes, and says outright when an `UPDATE` or `DELETE` has no `WHERE` clause
+- **Read-only** refuses anything but a `SELECT`-shaped statement, rather than trusting the confirmation
+- **Cancel** stops a running statement. The server answers a cancel while the query still holds the request lock, so it does not wait in line behind it
+
+### Seeing what is happening
+
+- A spinner in the header names the call in flight, and the button that started it stays out of action until it finishes
+- The **Activity** panel keeps the last 100 calls with their outcome, message, and timing. It lives in the browser tab and is lost when the tab closes
+- The header says whether an admin password is currently held in the page
 
 Notes:
 
-- **Theme is terminal-only.** The Config panel can set the theme because it is a stored config value, but it selects colours for the terminal UI. Saving one changes nothing about the web page, and the panel says so
+- **The theme paints both front ends.** The Config panel previews a theme as you move through the list and writes it with **Save theme**. The page derives its panels, borders, and muted text from the palette the terminal UI uses, lifting any colour that would otherwise be unreadable against that background
 - Enabling encryption from the Config panel keeps the session unlocked with the password you just typed, so the next write is not refused. Disabling it clears the held password
 - While an encrypted config is locked, reads still work but writes are refused; the Config panel shows a banner saying so
 - The admin password is typed once in the header and held only in the page for that tab. It is never written to disk or browser storage
 - Both `127.0.0.1` and `localhost` work; any other host name is refused, which closes the DNS-rebinding path
-- Requests are handled one at a time because they all read and write the same config file
+- Requests are handled one at a time because they all read and write the same config file. They are accepted concurrently so that **Cancel** can be heard, but only one runs at a time
+- The active tab, the chosen database, and the query history live in `sessionStorage`, which is per browser tab and cleared when it closes. So does the session token the launch URL carried; the admin password never is
 - Stop the server with Ctrl+C or the **Shut down** button
 
 ## Build and Test

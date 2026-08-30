@@ -5,10 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SQL Manager</title>
 <style>
+  /* Startup colours only. Everything below is repainted from the configured theme once
+     /api/state answers, so the terminal UI and this page mean the same thing by a theme. */
   :root {
     color-scheme: dark;
     --bg: #0f1419; --panel: #171d25; --panel-2: #1e2530; --line: #2b3440;
-    --text: #dfe6ee; --muted: #8b98a8; --accent: #4aa3df; --accent-2: #2b7fb8;
+    --text: #dfe6ee; --muted: #8b98a8; --accent: #4aa3df; --accent-2: #2b7fb8; --btn-text: #fff;
     --ok: #5bc98a; --warn: #e0b341; --err: #e5635f; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
@@ -21,14 +23,28 @@
   .grow { flex: 1; }
   .pill { font: 12px var(--mono); color: var(--muted); background: var(--panel-2);
           border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; }
-  .pill.on { color: var(--ok); border-color: #2f5d45; }
-  .pill.off { color: var(--warn); border-color: #5d5130; }
+  .pill.on { color: var(--ok); border-color: var(--ok); }
+  .pill.off { color: var(--warn); border-color: var(--warn); }
+  .pill.bad { color: var(--err); border-color: var(--err); }
+  button.pill { cursor: pointer; }
   nav { display: flex; gap: 4px; padding: 8px 16px 0; background: var(--panel);
         border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   nav button { background: none; border: 1px solid transparent; border-bottom: none; color: var(--muted);
                padding: 7px 14px; border-radius: 6px 6px 0 0; cursor: pointer; font-size: 13px; }
   nav button:hover { color: var(--text); }
   nav button.active { background: var(--bg); border-color: var(--line); color: var(--accent); }
+  .topbar { position: sticky; top: 0; z-index: 40; }
+  .context { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap;
+             padding: 9px 16px; background: var(--panel-2); border-bottom: 1px solid var(--line); }
+  .context .field { flex: 0 1 250px; }
+  .context select, .context input { width: 100%; }
+  .context .summary { flex: 1 1 260px; align-self: center; font: 12px var(--mono); color: var(--muted); }
+  .context .summary b { color: var(--text); font-weight: 600; }
+  .context .summary b.db { color: var(--accent); }
+  .scope { margin: -6px 0 12px; font: 12px var(--mono); color: var(--muted); }
+  .scope b { color: var(--text); font-weight: 600; }
+  .scope b.db { color: var(--accent); }
+  .scope.warn { color: var(--warn); }
   main { padding: 16px; max-width: 1400px; }
   .panel { display: none; }
   .panel.active { display: block; }
@@ -46,21 +62,36 @@
   .field.wide { flex: 1 1 100%; }
   .check { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text); }
   .check input { min-width: auto; }
-  button.act { background: var(--accent-2); color: #fff; border: 1px solid var(--accent);
+  button.act { background: var(--accent-2); color: var(--btn-text); border: 1px solid var(--accent);
                border-radius: 5px; padding: 7px 14px; cursor: pointer; font-size: 13px; }
   button.act:hover { background: var(--accent); }
   button.act.ghost { background: transparent; color: var(--accent); }
   button.act.ghost:hover { background: var(--panel-2); }
-  button.act.danger { background: #7d3330; border-color: var(--err); }
-  button.act.danger:hover { background: var(--err); }
+  button.act.danger { background: transparent; color: var(--err); border-color: var(--err); }
+  button.act.danger:hover { background: var(--err); color: var(--btn-text); }
   button.act:disabled { opacity: .5; cursor: not-allowed; }
+  .busychip { display: flex; align-items: center; gap: 7px; font: 12px var(--mono); color: var(--accent); }
+  /* A class display rule outranks the browser's [hidden] rule, so say it here or the
+     spinner never goes away. */
+  .busychip[hidden] { display: none; }
+  .spinner { width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--line);
+             border-top-color: var(--accent); animation: spin .7s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .gridtools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .gridtools .meta { flex: 1; font: 12px var(--mono); color: var(--muted); }
+  .gridtools input { flex: 0 1 200px; }
+  .gridtools button { font-size: 12px; padding: 4px 9px; }
   .tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
   th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   th { background: var(--panel-2); color: var(--muted); font-weight: 600; font-size: 12px;
        text-transform: uppercase; letter-spacing: .4px; }
+  th.sortable { cursor: pointer; user-select: none; }
+  th.sortable:hover { color: var(--text); }
+  th .arrow { color: var(--accent); }
   tbody tr:last-child td { border-bottom: none; }
   tbody tr:hover { background: var(--panel-2); }
+  tbody tr.selected td { background: var(--panel-2); box-shadow: inset 3px 0 0 var(--accent); }
   td.actions { display: flex; gap: 5px; }
   td.actions button { font-size: 12px; padding: 4px 9px; }
   .tag { font: 11px var(--mono); background: var(--panel-2); border: 1px solid var(--line);
@@ -74,33 +105,48 @@
   .toast strong { display: block; font-size: 13px; margin-bottom: 2px; }
   .toast ul { margin: 5px 0 0; padding-left: 16px; color: var(--muted); font-size: 12px; }
   .toast .close { float: right; cursor: pointer; color: var(--muted); border: none; background: none; font-size: 15px; }
+  .toast .elapsed { color: var(--muted); font: 11px var(--mono); }
   .empty { color: var(--muted); font-size: 13px; padding: 10px 2px; }
-  .banner { border: 1px solid #5d5130; border-left: 3px solid var(--warn); background: #241f10;
+  .banner { border: 1px solid var(--warn); border-left-width: 3px; background: var(--panel-2);
             border-radius: 6px; padding: 10px 12px; margin-bottom: 12px; font-size: 13px; }
   .banner strong { color: var(--warn); }
   code { font: 12px var(--mono); background: var(--panel-2); border: 1px solid var(--line);
          border-radius: 4px; padding: 1px 5px; }
+  pre { font: 12px/1.6 var(--mono); background: var(--panel-2); border: 1px solid var(--line);
+        border-radius: 6px; padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; margin: 0; }
   dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line);
            border-radius: 10px; padding: 0; width: min(760px, calc(100vw - 32px)); }
   dialog::backdrop { background: rgba(0,0,0,.6); }
   dialog .head { padding: 13px 16px; border-bottom: 1px solid var(--line); font-size: 14px; color: var(--accent); }
   dialog .body { padding: 16px; max-height: 65vh; overflow-y: auto; }
   dialog .foot { padding: 12px 16px; border-top: 1px solid var(--line); display: flex; gap: 8px; justify-content: flex-end; }
+  .fieldhint { margin-top: 4px; font-size: 11px; line-height: 1.45; color: var(--muted); }
+  .fieldhint code { font-size: 10px; padding: 0 3px; }
+  #modalBody .row { align-items: flex-start; }
+  #modalBody .field { flex: 1 1 240px; }
   .accessrow { display: flex; gap: 8px; margin-bottom: 7px; align-items: center; }
   .accessrow input { flex: 1; }
+  .version { border: 1px solid var(--line); border-radius: 6px; margin-bottom: 8px; }
+  .version summary { cursor: pointer; padding: 8px 11px; font: 12px var(--mono); color: var(--text); }
+  .version summary:hover { background: var(--panel-2); }
+  .version pre { border: none; border-top: 1px solid var(--line); border-radius: 0 0 6px 6px; }
 </style>
 </head>
 <body>
 
+<div class="topbar">
 <header>
   <h1>SQL <span>Manager</span></h1>
   <span class="pill" id="configPath">config</span>
   <span class="pill" id="lockState">config: plaintext</span>
+  <button class="pill" id="healthPill" title="Test this connection">connection: untested</button>
+  <div class="busychip" id="busy" hidden><span class="spinner"></span><span id="busyText">working…</span></div>
   <span class="grow"></span>
   <div>
     <label for="adminPassword">Admin password (session only)</label>
     <input type="password" id="adminPassword" placeholder="sent with each request" autocomplete="off">
   </div>
+  <span class="pill" id="adminState">not set</span>
   <button class="act ghost" id="refreshBtn">Refresh</button>
   <button class="act danger" id="shutdownBtn">Shut down</button>
 </header>
@@ -110,14 +156,31 @@
   <button data-tab="databases">Databases</button>
   <button data-tab="users">Users</button>
   <button data-tab="query">Query</button>
+  <button data-tab="activity">Activity</button>
   <button data-tab="config">Config</button>
 </nav>
+
+<!-- One place decides which connection and database every panel works against. -->
+<div class="context">
+  <div class="field">
+    <label for="ctxServer">Connection</label>
+    <select id="ctxServer"></select>
+  </div>
+  <div class="field">
+    <label for="ctxDatabase">Database</label>
+    <input id="ctxDatabase" list="dbNames" autocomplete="off" placeholder="server default">
+  </div>
+  <button class="act ghost" id="reloadDatabasesBtn">Reload databases</button>
+  <div class="summary" id="ctxSummary"></div>
+</div>
+</div>
+<datalist id="dbNames"></datalist>
 
 <main>
   <section class="panel active" id="tab-connections">
     <div class="card">
       <h2>Connections</h2>
-      <p class="hint">The selected connection is used whenever a request omits an explicit server.</p>
+      <p class="hint">The selected connection is the one every other panel works against.</p>
       <div class="row"><button class="act" id="addServerBtn">Add connection</button></div>
       <div id="serverTable"></div>
     </div>
@@ -126,15 +189,15 @@
   <section class="panel" id="tab-databases">
     <div class="card">
       <h2>Inspect</h2>
-      <p class="hint">Runs against the selected connection using the admin password above.</p>
+      <p class="hint">Runs against the connection chosen above, using the admin password in the header.</p>
+      <p class="scope" id="scopeDatabases"></p>
       <div class="row">
-        <button class="act" data-post="/api/databases" data-render="list">List databases</button>
+        <button class="act" data-post="/api/databases" data-render="databases">List databases</button>
         <button class="act" data-post="/api/databases/sizes" data-render="table">Database sizes</button>
         <button class="act" data-post="/api/databases/connections" data-render="table">Active sessions</button>
       </div>
       <div class="row">
-        <div class="field"><label>Database</label><input id="tablesDb" placeholder="database name"></div>
-        <div class="field"><label>Max rows</label><input id="tablesMax" type="number" placeholder="default"></div>
+        <div class="field"><label for="tablesMax">Max rows</label><input id="tablesMax" type="number" placeholder="default"></div>
         <button class="act" id="showTablesBtn">List tables</button>
       </div>
       <div id="dbResult"></div>
@@ -145,8 +208,9 @@
   <section class="panel" id="tab-users">
     <div class="card">
       <h2>Users</h2>
+      <p class="hint">Lists the users of the database chosen above. Each row carries its own actions.</p>
+      <p class="scope" id="scopeUsers"></p>
       <div class="row">
-        <div class="field"><label>Database</label><input id="usersDb" placeholder="database name"></div>
         <button class="act" id="showUsersBtn">Show users</button>
       </div>
       <div id="userResult"></div>
@@ -157,14 +221,29 @@
   <section class="panel" id="tab-query">
     <div class="card">
       <h2>Query console</h2>
-      <p class="hint">Ctrl+Enter runs the statement. Results are capped by max rows.</p>
+      <p class="hint">Ctrl+Enter runs. With text selected, only the selection runs. Ctrl+Up and Ctrl+Down walk the history.</p>
+      <p class="scope" id="scopeQuery"></p>
       <div class="row">
-        <div class="field"><label>Database</label><input id="queryDb" placeholder="database name"></div>
-        <div class="field"><label>Max rows</label><input id="queryMax" type="number" placeholder="default"></div>
+        <div class="field"><label for="queryHistory">History</label><select id="queryHistory"></select></div>
+        <div class="field"><label for="queryMax">Max rows</label><input id="queryMax" type="number" placeholder="default"></div>
         <button class="act" id="runQueryBtn">Run</button>
+        <button class="act danger" id="cancelQueryBtn" hidden>Cancel</button>
+      </div>
+      <div class="row">
+        <label class="check"><input type="checkbox" id="guardToggle" checked><span>Confirm writes and drops</span></label>
+        <label class="check"><input type="checkbox" id="readOnlyToggle"><span>Read-only: refuse anything but SELECT</span></label>
       </div>
       <textarea id="queryText" placeholder="SELECT 1;" spellcheck="false"></textarea>
       <div id="queryResult" style="margin-top:12px"></div>
+    </div>
+  </section>
+
+  <section class="panel" id="tab-activity">
+    <div class="card">
+      <h2>Activity</h2>
+      <p class="hint">Every request this page has made, newest first. Held in the tab only, and lost when it closes.</p>
+      <div class="row"><button class="act ghost" id="clearActivityBtn">Clear</button></div>
+      <div id="activityTable"></div>
     </div>
   </section>
 
@@ -174,7 +253,7 @@
       <p class="hint">An encrypted config must be unlocked before it can be written.</p>
       <div id="lockBanner"></div>
       <div class="row">
-        <div class="field"><label>Config encryption password</label><input type="password" id="unlockPassword" autocomplete="off"></div>
+        <div class="field"><label for="unlockPassword">Config encryption password</label><input type="password" id="unlockPassword" autocomplete="off"></div>
         <button class="act" id="unlockBtn">Unlock</button>
         <button class="act ghost" id="lockBtn">Lock</button>
         <button class="act ghost" id="saveConfigBtn">Save config</button>
@@ -182,14 +261,26 @@
     </div>
 
     <div class="card">
-      <h2>Terminal UI theme <span class="tag">terminal only</span></h2>
-      <p class="hint">Chooses the colour scheme for the terminal UI you get from <code>sql-manager</code> or
-        <code>sql-manager tui</code>. The choice is saved to the config, but this page does not use it,
-        so nothing here changes appearance.</p>
+      <h2>Theme</h2>
+      <p class="hint">Paints this page and the terminal UI from the same palette. The list previews as you
+        move through it; <code>Save theme</code> writes the choice to the config.</p>
       <div class="row">
-        <div class="field"><label>Theme</label><select id="themeSelect"></select></div>
+        <div class="field"><label for="themeSelect">Theme</label><select id="themeSelect"></select></div>
         <button class="act" id="setThemeBtn">Save theme</button>
       </div>
+    </div>
+    <div class="card">
+      <h2>Backup</h2>
+      <p class="hint">Writes a copy of the config beside it, stamped with the UTC time it was taken —
+        for example <code>sql-config.20260830T125233Z.json</code>. The copy is byte for byte, so an
+        encrypted config stays encrypted, and a locked one can still be backed up.</p>
+      <p class="hint"><strong>Restoring is manual.</strong> Stop sql-manager, copy the backup over
+        <code>sql-config.json</code> under that exact name, and start it again. Saving also leaves a
+        one-deep <code>sql-config.json.bak</code> holding the previous revision, which the next save
+        overwrites — a stamped backup is the one that survives. Backups hold the same secrets as the
+        config, so keep them somewhere you would be willing to keep the config.</p>
+      <div class="row"><button class="act" id="backupBtn">Back up config</button></div>
+      <div id="backupResult"></div>
     </div>
     <div class="card" id="configForms"></div>
     <div class="card">
@@ -209,6 +300,11 @@
     <button class="act" id="modalSubmit">Save</button>
   </div>
 </dialog>
+<dialog id="viewer">
+  <div class="head" id="viewerTitle">Details</div>
+  <div class="body" id="viewerBody"></div>
+  <div class="foot"><button class="act ghost" id="viewerClose">Close</button></div>
+</dialog>
 
 <script>
 (function () {
@@ -224,7 +320,29 @@
   }
   var TOKEN = sessionStorage.getItem("smToken") || "";
 
-  var state = { config: null, servers: [], themes: [], providers: [], trash: [] };
+  var HISTORY_LIMIT = 25;
+  var ACTIVITY_LIMIT = 100;
+
+  var state = {
+    config: null, servers: [], themes: [], palettes: {}, providers: [], trash: [],
+    // The connection and database every panel works against, plus what we have learned
+    // per connection: its database names and whether it answered a connection test.
+    serverId: "", databaseCache: {}, databaseFetched: {}, databaseByServer: {}, health: {},
+    activity: [], queryHistory: [], historyIndex: -1, appliedTheme: ""
+  };
+
+  function readSession(key, fallback) {
+    try { return JSON.parse(sessionStorage.getItem(key) || "null") || fallback; }
+    catch (err) { return fallback; }
+  }
+
+  function writeSession(key, value) {
+    try { sessionStorage.setItem(key, JSON.stringify(value)); }
+    catch (err) { /* storage can be unavailable; the choice just stops surviving a reload. */ }
+  }
+
+  state.databaseByServer = readSession("smDatabases", {});
+  state.queryHistory = readSession("smQueries", []);
 
   function $(id) { return document.getElementById(id); }
 
@@ -240,11 +358,95 @@
     return node;
   }
 
-  function toast(result, ok) {
+  function text(value) { return document.createTextNode(value); }
+
+  /* ---------- theme ------------------------------------------------------ */
+
+  function toRgb(hex) {
+    var value = String(hex || "").replace("#", "");
+    if (value.length === 3) { value = value[0] + value[0] + value[1] + value[1] + value[2] + value[2]; }
+    var number = parseInt(value, 16);
+    return isNaN(number) ? null : { r: (number >> 16) & 255, g: (number >> 8) & 255, b: number & 255 };
+  }
+
+  function toHex(rgb) {
+    function part(value) { return ("0" + Math.round(Math.min(255, Math.max(0, value))).toString(16)).slice(-2); }
+    return "#" + part(rgb.r) + part(rgb.g) + part(rgb.b);
+  }
+
+  function mix(from, to, weight) {
+    var a = toRgb(from), b = toRgb(to);
+    if (!a || !b) { return from; }
+    return toHex({ r: a.r + (b.r - a.r) * weight, g: a.g + (b.g - a.g) * weight, b: a.b + (b.b - a.b) * weight });
+  }
+
+  function luminance(hex) {
+    var rgb = toRgb(hex);
+    if (!rgb) { return 0; }
+    var parts = [rgb.r, rgb.g, rgb.b].map(function (channel) {
+      var ratio = channel / 255;
+      return ratio <= 0.03928 ? ratio / 12.92 : Math.pow((ratio + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2];
+  }
+
+  function contrast(first, second) {
+    var a = luminance(first), b = luminance(second);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  }
+
+  // A palette describes a terminal, not a layout, and some of them are low contrast by design.
+  // Lifting a colour towards the readable end keeps every theme legible here.
+  function readable(colour, background, target) {
+    var towards = luminance(background) > 0.4 ? "#000000" : "#ffffff";
+    var candidate = colour;
+    for (var step = 0; step < 10 && contrast(candidate, background) < target; step++) {
+      candidate = mix(candidate, towards, 0.12);
+    }
+    return candidate;
+  }
+
+  function applyTheme(themeName) {
+    var palette = state.palettes[themeName];
+    if (!palette || state.appliedTheme === themeName) { return; }
+    state.appliedTheme = themeName;
+
+    var bg = palette.background;
+    var light = luminance(bg) > 0.4;
+    var textColour = [palette.foreground, palette.brightWhite, palette.white, palette.black]
+      .filter(Boolean)
+      .reduce(function (best, candidate) {
+        return contrast(candidate, bg) > contrast(best, bg) ? candidate : best;
+      });
+
+    var accent = readable(palette.brightBlue || palette.blue, bg, 4);
+    var accentDeep = readable(palette.blue || palette.brightBlue, bg, 3);
+    var root = document.documentElement.style;
+    root.setProperty("--bg", bg);
+    root.setProperty("--panel", mix(bg, textColour, 0.06));
+    root.setProperty("--panel-2", mix(bg, textColour, 0.13));
+    root.setProperty("--line", mix(bg, textColour, 0.24));
+    root.setProperty("--text", textColour);
+    root.setProperty("--muted", mix(textColour, bg, 0.42));
+    root.setProperty("--accent", accent);
+    root.setProperty("--accent-2", accentDeep);
+    root.setProperty("--btn-text", contrast("#ffffff", accentDeep) >= contrast("#000000", accentDeep) ? "#ffffff" : "#000000");
+    root.setProperty("--ok", readable(palette.green, bg, 4));
+    root.setProperty("--warn", readable(palette.yellow, bg, 4));
+    root.setProperty("--err", readable(palette.red, bg, 4));
+    document.documentElement.style.colorScheme = light ? "light" : "dark";
+  }
+
+  /* ---------- toasts and the activity log -------------------------------- */
+
+  function toast(result, ok, elapsed) {
     var box = el("div", { class: "toast " + (ok ? "ok" : "err") }, [
       el("button", { class: "close", text: "×", onclick: function (e) { e.target.parentNode.remove(); } }),
       el("strong", { text: result.message || (ok ? "Done." : "Failed.") })
     ]);
+    if (elapsed !== undefined && elapsed !== null) {
+      box.appendChild(el("div", { class: "elapsed", text: elapsed + " ms" }));
+    }
     if (result.details && result.details.length) {
       box.appendChild(el("ul", {}, result.details.map(function (d) { return el("li", { text: d }); })));
     }
@@ -252,64 +454,507 @@
     setTimeout(function () { box.remove(); }, ok ? 6000 : 12000);
   }
 
-  // Every call funnels through here so the token header and error reporting stay uniform.
-  async function api(path, body) {
-    var response;
+  function logActivity(label, payload, elapsed) {
+    state.activity.unshift({
+      at: new Date().toLocaleTimeString(),
+      label: label,
+      ok: !!(payload && payload.success),
+      message: (payload && payload.message) || "No response.",
+      details: (payload && payload.details) || [],
+      elapsed: elapsed
+    });
+    state.activity = state.activity.slice(0, ACTIVITY_LIMIT);
+    renderActivity();
+  }
+
+  function renderActivity() {
+    var host = $("activityTable");
+    host.textContent = "";
+    if (!state.activity.length) {
+      host.appendChild(el("div", { class: "empty", text: "Nothing has run yet." }));
+      return;
+    }
+    var rows = state.activity.map(function (entry) {
+      return el("tr", {}, [
+        el("td", { text: entry.at }),
+        el("td", {}, [el("span", { class: "pill " + (entry.ok ? "on" : "bad"), text: entry.ok ? "ok" : "failed" })]),
+        el("td", {}, [el("span", { class: "tag", text: entry.label })]),
+        el("td", { text: entry.elapsed + " ms" }),
+        el("td", { text: entry.message, style: "white-space: normal" })
+      ]);
+    });
+    host.appendChild(el("div", { class: "tablewrap" }, [el("table", {}, [
+      el("thead", {}, [el("tr", {}, ["Time", "Result", "Call", "Took", "Message"].map(function (column) {
+        return el("th", { text: column });
+      }))]),
+      el("tbody", {}, rows)
+    ])]));
+  }
+
+  /* ---------- requests ---------------------------------------------------- */
+
+  var busyCount = 0;
+
+  function setBusy(delta, label) {
+    busyCount = Math.max(0, busyCount + delta);
+    $("busy").hidden = busyCount === 0;
+    if (label) { $("busyText").textContent = label; }
+  }
+
+  // Every call funnels through here so the token header, the busy state, the activity log and
+  // error reporting stay uniform. Background work passes quiet:true, because a failed listing
+  // is a hint to press Reload, not something worth interrupting anyone over.
+  async function api(path, body, options) {
+    options = options || {};
+    var label = options.label || path.replace("/api/", "");
+    var started = Date.now();
+    var payload;
+
+    setBusy(1, label + "…");
     try {
-      response = await fetch(path, {
+      var response = await fetch(path, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Auth-Token": TOKEN },
         body: JSON.stringify(body || {})
       });
+      payload = await response.json().catch(function () {
+        return { success: false, message: "Server returned a malformed response." };
+      });
     } catch (err) {
-      toast({ message: "Could not reach the server. It may have shut down." }, false);
-      return null;
+      payload = { success: false, message: "Could not reach the server. It may have shut down." };
+    } finally {
+      setBusy(-1);
     }
-    var payload = await response.json().catch(function () {
-      return { success: false, message: "Server returned a malformed response." };
-    });
-    toast(payload, payload.success);
+
+    var elapsed = Date.now() - started;
+    payload.elapsedMs = elapsed;
+    logActivity(label, payload, elapsed);
+    if (!options.quiet) { toast(payload, payload.success, elapsed); }
     return payload;
+  }
+
+  // Keeps the button that started the work visibly out of action until it finishes.
+  async function runButton(button, work) {
+    if (button.disabled) { return null; }
+    button.disabled = true;
+    try { return await work(); }
+    finally { button.disabled = false; }
   }
 
   function adminPassword() { return $("adminPassword").value || null; }
 
-  // Server-scoped calls all need the admin password; nothing else is implied.
+  // Server-scoped calls all need the admin password, and they all run against the connection
+  // shown in the context bar. Callers can still override either by naming it in `extra`.
   function scoped(extra) {
     var body = { adminPassword: adminPassword() };
+    if (state.serverId) { body.serverIdentifier = state.serverId; }
     Object.keys(extra || {}).forEach(function (k) { body[k] = extra[k]; });
     return body;
   }
 
-  function renderTable(target, columns, rows, truncated) {
-    var host = $(target);
-    host.textContent = "";
-    if (!rows || !rows.length) {
-      host.appendChild(el("div", { class: "empty", text: "No rows returned." }));
-      return;
-    }
-    var head = el("tr", {}, columns.map(function (c) { return el("th", { text: c }); }));
-    var body = rows.map(function (row) {
-      return el("tr", {}, row.map(function (cell) { return el("td", { text: cell === null ? "" : String(cell) }); }));
+  /* ---------- connection and database context ---------------------------- */
+
+  var DEFAULT_ADMIN_DATABASES = { sqlserver: "master", postgresql: "postgres", mysql: "mysql" };
+
+  function selectedServer() {
+    var matches = state.servers.filter(function (s) { return s.serverIdentifier === state.serverId; });
+    return matches.length ? matches[0] : null;
+  }
+
+  function resolveServerId() {
+    if (!state.servers.length) { return ""; }
+    var wanted = state.config ? state.config.selectedServerName : "";
+    var matches = state.servers.filter(function (s) {
+      return s.serverIdentifier === wanted || s.serverName === wanted;
     });
-    host.appendChild(el("div", { class: "tablewrap" }, [
-      el("table", {}, [el("thead", {}, [head]), el("tbody", {}, body)])
-    ]));
-    if (truncated) {
-      host.appendChild(el("div", { class: "empty", text: "Output truncated at the row limit." }));
-    }
+    return (matches.length ? matches[0] : state.servers[0]).serverIdentifier;
   }
 
-  function renderResult(target, payload, mode) {
-    if (!payload || !payload.success || !payload.data) { return; }
-    if (mode === "list") {
-      renderTable(target, ["Database"], (payload.data.databases || []).map(function (d) { return [d]; }), false);
+  function currentDatabase() { return $("ctxDatabase").value.trim(); }
+
+  function defaultDatabase(server) {
+    return server.adminDatabase || DEFAULT_ADMIN_DATABASES[server.provider] || "master";
+  }
+
+  function serverLabel(server) {
+    return server.displayName + (server.serverIdentifier ? " [" + server.serverIdentifier + "]" : "");
+  }
+
+  function serverDetail(server) {
+    return [
+      server.provider,
+      server.serverName + (server.port ? ":" + server.port : ""),
+      server.adminUsername ? "admin " + server.adminUsername : null
+    ].filter(Boolean).join(" · ");
+  }
+
+  // A live listing is the truth; the config records fill the gap before anyone has connected.
+  function knownDatabases(server) {
+    var names = [];
+    var seen = {};
+    function add(name) {
+      if (!name || seen[name.toLowerCase()]) { return; }
+      seen[name.toLowerCase()] = true;
+      names.push(name);
+    }
+    (state.databaseCache[server.serverIdentifier] || []).forEach(add);
+    (server.databases || []).forEach(function (database) { add(database.databaseName); });
+    names.sort(function (a, b) { return a.localeCompare(b); });
+    return names;
+  }
+
+  function forgetDatabases(serverIdentifier) {
+    delete state.databaseCache[serverIdentifier];
+    delete state.databaseFetched[serverIdentifier];
+  }
+
+  function chooseDatabase(name) {
+    $("ctxDatabase").value = name;
+    rememberDatabase();
+  }
+
+  function rememberDatabase() {
+    if (state.serverId) {
+      state.databaseByServer[state.serverId] = currentDatabase();
+      writeSession("smDatabases", state.databaseByServer);
+    }
+    renderSummary();
+    renderScopes();
+  }
+
+  function renderSummary() {
+    var host = $("ctxSummary");
+    host.textContent = "";
+    var server = selectedServer();
+    if (!server) {
+      host.textContent = state.servers.length
+        ? "Choose a connection."
+        : "No connections yet — add one on the Connections tab.";
       return;
     }
-    renderTable(target, payload.data.columns || [], payload.data.rows || [], payload.data.truncated);
+    var database = currentDatabase();
+    host.appendChild(el("b", { text: serverLabel(server) }));
+    host.appendChild(text(" · " + serverDetail(server) + " · database "));
+    host.appendChild(el("b", { class: "db", text: database || defaultDatabase(server) }));
+    if (!database) { host.appendChild(text(" (server default)")); }
   }
 
-  /* ---------- declarative forms ---------------------------------------- */
+  // Each panel restates the target, so a result is never read against the wrong server.
+  function scopeLine(hostId, optionalDatabase) {
+    var host = $(hostId);
+    host.textContent = "";
+    host.className = "scope";
+    var server = selectedServer();
+    if (!server) {
+      host.classList.add("warn");
+      host.textContent = "No connection selected. Add or select one on the Connections tab.";
+      return;
+    }
+    host.appendChild(text("Running against "));
+    host.appendChild(el("b", { text: serverLabel(server) }));
+    host.appendChild(text(" (" + serverDetail(server) + ") · "));
+
+    var database = currentDatabase();
+    if (database || optionalDatabase) {
+      host.appendChild(text("database "));
+      host.appendChild(el("b", { class: "db", text: database || defaultDatabase(server) }));
+      if (!database) { host.appendChild(text(" (server default)")); }
+      return;
+    }
+    host.classList.add("warn");
+    host.appendChild(text("no database chosen — pick one in the bar above"));
+  }
+
+  function renderScopes() {
+    scopeLine("scopeDatabases", false);
+    scopeLine("scopeUsers", false);
+    scopeLine("scopeQuery", true);
+  }
+
+  function renderContext() {
+    state.serverId = resolveServerId();
+
+    var serverSelect = $("ctxServer");
+    serverSelect.textContent = "";
+    serverSelect.disabled = !state.servers.length;
+    if (!state.servers.length) {
+      serverSelect.appendChild(el("option", { value: "", text: "No connections configured" }));
+    } else {
+      state.servers.forEach(function (server) {
+        serverSelect.appendChild(el("option", {
+          value: server.serverIdentifier,
+          text: serverLabel(server) + " — " + server.serverName
+        }));
+      });
+      serverSelect.value = state.serverId;
+    }
+
+    var server = selectedServer();
+    var list = $("dbNames");
+    list.textContent = "";
+    (server ? knownDatabases(server) : []).forEach(function (name) {
+      list.appendChild(el("option", { value: name }));
+    });
+
+    var input = $("ctxDatabase");
+    input.disabled = !server;
+    input.placeholder = server ? "server default (" + defaultDatabase(server) + ")" : "choose a connection first";
+
+    // Never yank the field out from under someone mid-edit.
+    if (document.activeElement !== input) {
+      input.value = server ? (state.databaseByServer[state.serverId] || "") : "";
+    }
+
+    renderHealth();
+    renderSummary();
+    renderScopes();
+  }
+
+  async function loadDatabases(quiet) {
+    var serverIdentifier = state.serverId;
+    if (!serverIdentifier) {
+      if (!quiet) { toast({ message: "Select a connection first." }, false); }
+      return;
+    }
+
+    state.databaseFetched[serverIdentifier] = true;
+    var payload = await api("/api/databases", scoped({}), { quiet: quiet, label: "list databases" });
+    if (payload && payload.success && payload.data) {
+      state.databaseCache[serverIdentifier] = payload.data.databases || [];
+      renderContext();
+    }
+  }
+
+  /* ---------- connection health ------------------------------------------ */
+
+  function renderHealth() {
+    var pill = $("healthPill");
+    var health = state.health[state.serverId];
+    pill.hidden = !state.serverId;
+    if (!health) {
+      pill.className = "pill";
+      pill.textContent = "connection: untested";
+      pill.title = "Test this connection";
+      return;
+    }
+    if (health.state === "checking") {
+      pill.className = "pill";
+      pill.textContent = "connection: testing…";
+      return;
+    }
+    pill.className = "pill " + (health.state === "ok" ? "on" : "bad");
+    pill.textContent = health.state === "ok"
+      ? "connection: reachable · " + health.elapsed + " ms"
+      : "connection: unreachable";
+    pill.title = health.message;
+  }
+
+  async function testConnection(quiet) {
+    var serverIdentifier = state.serverId;
+    if (!serverIdentifier) { return false; }
+
+    state.health[serverIdentifier] = { state: "checking" };
+    renderHealth();
+    var payload = await api("/api/servers/test", scoped({}), { quiet: quiet, label: "test connection" });
+    state.health[serverIdentifier] = {
+      state: payload && payload.success ? "ok" : "failed",
+      elapsed: payload ? payload.elapsedMs : 0,
+      message: payload ? payload.message : "No response."
+    };
+    renderHealth();
+    return !!(payload && payload.success);
+  }
+
+  // One connection attempt on arrival tells you the admin password is wrong now, rather than
+  // three clicks later. A failed test also spares the database listing a pointless retry.
+  async function ensureConnectionChecked() {
+    var server = selectedServer();
+    if (!server || state.health[state.serverId]) { return; }
+    var reachable = await testConnection(true);
+    if (!reachable) {
+      state.databaseFetched[state.serverId] = true;
+      return;
+    }
+    await ensureDatabases();
+  }
+
+  // Only reach for the server when the config has nothing to offer, so a page load does not
+  // stall on a listing nobody asked for.
+  function ensureDatabases() {
+    var server = selectedServer();
+    if (!server || state.databaseFetched[state.serverId] || knownDatabases(server).length) { return; }
+    return loadDatabases(true);
+  }
+
+  /* ---------- result grids ----------------------------------------------- */
+
+  function toCsv(columns, rows) {
+    function cell(value) {
+      var written = value === null || value === undefined ? "" : String(value);
+      return /[",\n]/.test(written) ? '"' + written.replace(/"/g, '""') + '"' : written;
+    }
+    return [columns.map(cell).join(",")]
+      .concat(rows.map(function (row) { return row.map(cell).join(","); }))
+      .join("\n");
+  }
+
+  async function copyText(value) {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast({ message: "Copied to the clipboard." }, true);
+    } catch (err) {
+      // Clipboard access can be refused; a selectable box still gets the data out.
+      openViewer("Copy manually", [el("pre", { text: value })]);
+    }
+  }
+
+  function downloadCsv(name, value) {
+    var url = URL.createObjectURL(new Blob([value], { type: "text/csv" }));
+    var anchor = el("a", { href: url, download: name });
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  /**
+   * One grid for every result: filter, click-to-sort, copy and download, plus optional
+   * per-row actions so a result can be acted on where it is read.
+   */
+  function renderGrid(hostId, options) {
+    var host = $(hostId);
+    var columns = options.columns || [];
+    var rows = options.rows || [];
+    var sortIndex = -1;
+    var sortAscending = true;
+    var filter = "";
+
+    host.textContent = "";
+    if (!rows.length) {
+      host.appendChild(el("div", { class: "empty", text: options.emptyText || "No rows returned." }));
+      return;
+    }
+
+    var meta = el("div", { class: "meta" });
+    var filterInput = el("input", { placeholder: "Filter rows", autocomplete: "off" });
+    var tools = el("div", { class: "gridtools" }, [
+      filterInput,
+      meta,
+      el("button", { class: "act ghost", text: "Copy CSV", onclick: function () { copyText(toCsv(columns, visible())); } }),
+      el("button", { class: "act ghost", text: "Download CSV", onclick: function () {
+        downloadCsv((options.name || "result") + ".csv", toCsv(columns, visible()));
+      } })
+    ]);
+    var body = el("tbody", {});
+    var head = el("tr", {});
+    var wrap = el("div", { class: "tablewrap" }, [el("table", {}, [el("thead", {}, [head]), body])]);
+
+    function visible() {
+      var needle = filter.toLowerCase();
+      var kept = needle
+        ? rows.filter(function (row) {
+            return row.some(function (cell) { return String(cell === null ? "" : cell).toLowerCase().indexOf(needle) >= 0; });
+          })
+        : rows.slice();
+      if (sortIndex >= 0) {
+        kept.sort(function (left, right) {
+          var a = left[sortIndex], b = right[sortIndex];
+          var numeric = a !== "" && b !== "" && !isNaN(Number(a)) && !isNaN(Number(b));
+          var order = numeric ? Number(a) - Number(b) : String(a).localeCompare(String(b));
+          return sortAscending ? order : -order;
+        });
+      }
+      return kept;
+    }
+
+    function draw() {
+      var shown = visible();
+      head.textContent = "";
+      columns.forEach(function (column, index) {
+        head.appendChild(el("th", {
+          class: "sortable",
+          onclick: function () {
+            if (sortIndex === index) { sortAscending = !sortAscending; } else { sortIndex = index; sortAscending = true; }
+            draw();
+          }
+        }, [
+          text(column),
+          sortIndex === index ? el("span", { class: "arrow", text: sortAscending ? " ▲" : " ▼" }) : null
+        ]));
+      });
+      if (options.actions) { head.appendChild(el("th", { text: "" })); }
+
+      body.textContent = "";
+      shown.forEach(function (row) {
+        var cells = row.map(function (cell) { return el("td", { text: cell === null ? "" : String(cell) }); });
+        if (options.actions) { cells.push(el("td", { class: "actions" }, options.actions(row))); }
+        var line = el("tr", {}, cells);
+        if (options.isSelected && options.isSelected(row)) { line.className = "selected"; }
+        body.appendChild(line);
+      });
+
+      meta.textContent = [
+        shown.length === rows.length ? rows.length + " rows" : shown.length + " of " + rows.length + " rows",
+        options.elapsed !== undefined ? options.elapsed + " ms" : null,
+        options.truncated ? "truncated at the row limit" : null,
+        options.note || null
+      ].filter(Boolean).join(" · ");
+    }
+
+    filterInput.addEventListener("input", function () { filter = filterInput.value.trim(); draw(); });
+    host.appendChild(tools);
+    host.appendChild(wrap);
+    draw();
+  }
+
+  function renderQueryResult(hostId, payload, name) {
+    if (!payload || !payload.success || !payload.data) { return; }
+    renderGrid(hostId, {
+      columns: payload.data.columns || [],
+      rows: payload.data.rows || [],
+      truncated: payload.data.truncated,
+      elapsed: payload.elapsedMs,
+      name: name,
+      emptyText: "No rows returned."
+    });
+  }
+
+  /* ---------- viewers ----------------------------------------------------- */
+
+  var viewer = $("viewer");
+
+  function openViewer(title, nodes) {
+    $("viewerTitle").textContent = title;
+    var host = $("viewerBody");
+    host.textContent = "";
+    nodes.forEach(function (node) { host.appendChild(node); });
+    viewer.showModal();
+  }
+
+  $("viewerClose").addEventListener("click", function () { viewer.close(); });
+
+  // The config records a version history for every entry it holds; this is the only place
+  // that history is readable outside the terminal UI.
+  async function openHistory(title, body) {
+    var payload = await api("/api/history", body, { quiet: true, label: "history" });
+    if (!payload || !payload.success || !payload.data) {
+      toast(payload || { message: "No response." }, false);
+      return;
+    }
+    var versions = payload.data.versions || [];
+    if (!versions.length) {
+      openViewer(title, [el("div", { class: "empty", text: payload.message })]);
+      return;
+    }
+    openViewer(title, versions.map(function (version) {
+      return el("details", { class: "version" }, [
+        el("summary", { text: "v" + version.versionNumber + " · " + version.changedAtUtc + " · " + version.summary }),
+        el("pre", { text: version.details || "No details were recorded." })
+      ]);
+    }));
+  }
+
+  /* ---------- declarative forms ------------------------------------------ */
 
   function field(spec) {
     var input;
@@ -317,14 +962,29 @@
       input = el("select", { id: "f_" + spec.name });
       (typeof spec.options === "function" ? spec.options() : spec.options).forEach(function (opt) {
         var value = typeof opt === "string" ? opt : opt.value;
-        var text = typeof opt === "string" ? opt : opt.label;
-        input.appendChild(el("option", { value: value, text: text }));
+        var label = typeof opt === "string" ? opt : opt.label;
+        input.appendChild(el("option", { value: value, text: label }));
       });
     } else if (spec.type === "textarea") {
       input = el("textarea", { id: "f_" + spec.name, placeholder: spec.placeholder || "" });
+    } else if (spec.type === "database") {
+      // Inherits the chosen database and offers the rest, while still accepting a new name.
+      input = el("input", {
+        id: "f_" + spec.name,
+        list: "dbNames",
+        placeholder: spec.placeholder || "database name",
+        autocomplete: "off"
+      });
+      input.value = spec.value !== undefined && spec.value !== null ? spec.value : currentDatabase();
+      return withHint(el("div", { class: "field" + (spec.wide ? " wide" : "") }, [
+        el("label", { for: "f_" + spec.name, text: spec.label }), input
+      ]), spec);
     } else if (spec.type === "check") {
       input = el("input", { id: "f_" + spec.name, type: "checkbox" });
-      return el("div", { class: "field" }, [el("label", { class: "check" }, [input, el("span", { text: spec.label })])]);
+      input.checked = !!spec.value;
+      return withHint(el("div", { class: "field" }, [
+        el("label", { class: "check" }, [input, el("span", { text: spec.label })])
+      ]), spec);
     } else {
       input = el("input", {
         id: "f_" + spec.name,
@@ -334,9 +994,14 @@
       });
     }
     if (spec.value !== undefined && spec.value !== null) { input.value = spec.value; }
-    return el("div", { class: "field" + (spec.wide ? " wide" : "") }, [
+    return withHint(el("div", { class: "field" + (spec.wide ? " wide" : "") }, [
       el("label", { for: "f_" + spec.name, text: spec.label }), input
-    ]);
+    ]), spec);
+  }
+
+  function withHint(host, spec) {
+    if (spec.hint) { host.appendChild(el("div", { class: "fieldhint", text: spec.hint })); }
+    return host;
   }
 
   // The role matrix mirrors `set-user-access`: an empty role list revokes that database.
@@ -344,14 +1009,14 @@
     var host = el("div", { class: "field wide" }, [el("label", { text: "Access (empty roles revoke that database)" })]);
     var rows = el("div", {});
     function addRow(database, roles) {
-      var dbInput = el("input", { placeholder: "database", value: database || "" });
+      var dbInput = el("input", { list: "dbNames", placeholder: "database", value: database || "" });
       var roleInput = el("input", { placeholder: "roles, comma separated", value: roles || "" });
       var row = el("div", { class: "accessrow" }, [dbInput, roleInput,
         el("button", { class: "act ghost", text: "−", onclick: function () { row.remove(); } })]);
       row.dbInput = dbInput; row.roleInput = roleInput;
       rows.appendChild(row);
     }
-    (seed && seed.length ? seed : [["", ""]]).forEach(function (pair) { addRow(pair[0], pair[1]); });
+    (seed && seed.length ? seed : [[currentDatabase(), ""]]).forEach(function (pair) { addRow(pair[0], pair[1]); });
     host.appendChild(rows);
     host.appendChild(el("button", { class: "act ghost", text: "Add database", onclick: function () { addRow("", ""); } }));
     host.collect = function () {
@@ -389,25 +1054,42 @@
   var modal = $("modal");
   var modalSubmitHandler = null;
 
-  function openForm(title, specs, onSubmit, submitLabel) {
+  // `rebuild` lets one field re-shape the rest of the form — the provider picker uses it, so
+  // the fields on offer are always the ones that provider actually has.
+  function openForm(title, specs, onSubmit, submitLabel, rebuild) {
     $("modalTitle").textContent = title;
     var host = $("modalBody");
-    host.textContent = "";
-    var wrap = el("div", { class: "row" });
-    specs.forEach(function (spec) {
-      if (spec.type === "access") {
-        var access = accessField(spec.value);
-        host.accessHost = access;
-        wrap.appendChild(access);
-      } else {
-        wrap.appendChild(field(spec));
+    var current = specs;
+
+    function draw() {
+      host.textContent = "";
+      var wrap = el("div", { class: "row" });
+      current.forEach(function (spec) {
+        if (spec.type === "access") {
+          var access = accessField(spec.value);
+          host.accessHost = access;
+          wrap.appendChild(access);
+        } else {
+          wrap.appendChild(field(spec));
+        }
+      });
+      host.appendChild(wrap);
+
+      if (!rebuild) { return; }
+      var trigger = host.querySelector("#f_" + rebuild.field);
+      if (trigger) {
+        trigger.addEventListener("change", function () {
+          current = rebuild.build(collect(current, host));
+          draw();
+        });
       }
-    });
-    host.appendChild(wrap);
+    }
+
+    draw();
     $("modalSubmit").textContent = submitLabel || "Save";
     modalSubmitHandler = async function () {
-      var body = collect(specs, host);
-      var result = await onSubmit(body);
+      var body = collect(current, host);
+      var result = await runButton($("modalSubmit"), function () { return onSubmit(body); });
       if (result && result.success) { modal.close(); await refresh(); }
     };
     modal.showModal();
@@ -416,23 +1098,114 @@
   $("modalSubmit").addEventListener("click", function () { if (modalSubmitHandler) { modalSubmitHandler(); } });
   $("modalCancel").addEventListener("click", function () { modal.close(); });
 
-  /* ---------- server forms --------------------------------------------- */
+  /* ---------- server forms ----------------------------------------------- */
 
-  function serverSpecs(server) {
-    return [
-      { name: "displayName", label: "Display name", value: server ? server.displayName : "" },
-      { name: "serverName", label: "Host", value: server ? server.serverName : "" },
-      { name: "provider", label: "Provider", type: "select", options: state.providers, value: server ? server.provider : "" },
-      { name: "port", label: "Port", type: "number", value: server ? server.port : "" },
-      { name: "adminDatabase", label: "Admin database", value: server ? server.adminDatabase : "" },
-      { name: "adminUsername", label: "Admin username", value: server ? server.adminUsername : "" },
-      { name: "adminPassword", label: "Admin password", type: "password" },
-      { name: "postgreSqlSslMode", label: "PostgreSQL SSL mode" },
-      { name: "mySqlSslMode", label: "MySQL SSL mode" },
-      { name: "sqlServerTrustMode", label: "SQL Server TLS mode" },
-      { name: "connectionTimeoutSeconds", label: "Connection timeout (s)", type: "number" },
-      { name: "commandTimeoutSeconds", label: "Command timeout (s)", type: "number" }
+  // What each provider's fields mean in practice. The values on offer come from the server,
+  // which normalizes them; only the explanation lives here.
+  var PROVIDER_HINTS = {
+    sqlserver: {
+      host: "Host name or IP. A named instance is host\\INSTANCE — sql01, 10.0.0.4, or sql01\\SQLEXPRESS.",
+      admin: "A login with server-level rights, such as sa.",
+      security: "False leaves encryption optional, True encrypts and trusts whatever certificate is offered, "
+        + "Strict encrypts and requires one the machine already trusts."
+    },
+    postgresql: {
+      host: "Host name or IP — pg01, 10.0.0.9, or db.internal.",
+      admin: "A superuser, or a role holding CREATEDB and CREATEROLE, such as postgres.",
+      security: "Prefer tries TLS and carries on without it, Require insists on TLS, "
+        + "VerifyCA and VerifyFull also check the certificate and the host name."
+    },
+    mysql: {
+      host: "Host name or IP — mysql01, 10.0.0.7, or name.mysql.database.azure.com.",
+      admin: "An account holding GRANT OPTION, such as root or an Azure admin login.",
+      security: "Required insists on TLS, VerifyCA and VerifyFull also check the certificate, "
+        + "and Disabled sends the password in the clear."
+    }
+  };
+
+  var TOGGLE_HINTS = {
+    postgreSqlPooling: "Reuses connections instead of opening one per statement. Leave on unless a "
+      + "proxy in front of the server does its own pooling.",
+    mySqlPooling: "Reuses connections instead of opening one per statement.",
+    mySqlAllowPublicKeyRetrieval: "Only needed for caching_sha2_password over a connection that is not "
+      + "encrypted. Leave off when TLS is required."
+  };
+
+  function providerByName(name) {
+    var matches = state.providers.filter(function (item) { return item.name === name; });
+    return matches.length ? matches[0] : state.providers[0];
+  }
+
+  /**
+   * Builds the connection form for whichever provider is chosen: its own TLS vocabulary, its own
+   * toggles, its own defaults spelled out. `typed` carries what is already in the form so that
+   * switching provider keeps the answers rather than starting over.
+   */
+  function serverSpecs(server, typed) {
+    if (!state.providers.length) { return []; }
+    var entered = typed || {};
+
+    function value(name, fallback) {
+      if (entered[name] !== undefined) { return entered[name]; }
+      if (server && server[name] !== undefined && server[name] !== null && server[name] !== "") { return server[name]; }
+      return fallback === undefined ? "" : fallback;
+    }
+
+    var provider = providerByName(value("provider", server ? server.provider : ""));
+    var hints = PROVIDER_HINTS[provider.name] || {};
+    var security = provider.security;
+    var timeouts = (state.config && state.config.timeouts) || { connectionTimeoutSeconds: 15, commandTimeoutSeconds: 30 };
+
+    var specs = [
+      { name: "displayName", label: "Display name", value: value("displayName"),
+        hint: "What the connection picker shows. Blank uses the host name." },
+      { name: "serverName", label: "Host", value: value("serverName"), hint: hints.host },
+      { name: "provider", label: "Provider", type: "select",
+        options: state.providers.map(function (item) { return { value: item.name, label: item.displayName }; }),
+        value: provider.name, hint: "Changing this re-shapes the fields below." },
+      { name: "port", label: "Port", type: "number", value: value("port"),
+        placeholder: String(provider.defaultPort),
+        hint: "Blank uses " + provider.defaultPort + ", the default for " + provider.displayName + "." },
+      { name: "adminDatabase", label: "Admin database", value: value("adminDatabase"),
+        placeholder: provider.defaultAdminDatabase,
+        hint: "Where administrative statements run. Blank uses " + provider.defaultAdminDatabase + "." },
+      { name: "adminUsername", label: "Admin username", value: value("adminUsername"), hint: hints.admin },
+      { name: "adminPassword", label: "Admin password", type: "password",
+        hint: server
+          ? "Blank keeps the password already stored for this connection."
+          : "Saved in the config. Turn on encryption from this tab to protect it at rest." },
+      { name: security.field, label: security.label, type: "select", options: security.choices,
+        value: value(security.field, security.defaultValue), hint: hints.security }
     ];
+
+    provider.toggles.forEach(function (toggle) {
+      specs.push({
+        name: toggle.name, label: toggle.label, type: "check",
+        value: value(toggle.name, toggle.defaultValue),
+        hint: TOGGLE_HINTS[toggle.name]
+      });
+    });
+
+    specs.push({ name: "connectionTimeoutSeconds", label: "Connection timeout (s)", type: "number",
+      value: value("connectionTimeoutSeconds"), placeholder: String(timeouts.connectionTimeoutSeconds),
+      hint: "How long to wait for the server to answer. Blank uses " + timeouts.connectionTimeoutSeconds + "." });
+    specs.push({ name: "commandTimeoutSeconds", label: "Command timeout (s)", type: "number",
+      value: value("commandTimeoutSeconds"), placeholder: String(timeouts.commandTimeoutSeconds),
+      hint: "How long a single statement may run. Blank uses " + timeouts.commandTimeoutSeconds + "." });
+    return specs;
+  }
+
+  function openServerForm(server) {
+    openForm(
+      server ? "Edit connection " + server.serverIdentifier : "Add connection",
+      serverSpecs(server, null),
+      function (body) {
+        if (!server) { return api("/api/servers/add", body, { label: "add connection" }); }
+        body.serverIdentifier = server.serverIdentifier;
+        return api("/api/servers/update", body, { label: "update connection" });
+      },
+      server ? "Update" : "Add",
+      { field: "provider", build: function (values) { return serverSpecs(server, values); } });
   }
 
   function renderServers() {
@@ -443,35 +1216,53 @@
       return;
     }
     var rows = state.servers.map(function (server) {
-      var selected = state.config && state.config.selectedServerName === server.serverIdentifier;
-      return el("tr", {}, [
+      var selected = server.serverIdentifier === state.serverId;
+      var line = el("tr", {}, [
         el("td", {}, [el("span", { class: "tag", text: server.serverIdentifier })]),
-        el("td", { text: server.displayName + (selected ? "  ✓" : "") }),
+        el("td", { text: server.displayName }),
         el("td", { text: server.serverName }),
         el("td", { text: server.provider }),
         el("td", { text: server.adminUsername }),
         el("td", { class: "actions" }, [
-          el("button", { class: "act ghost", text: "Select", onclick: function () {
-            api("/api/servers/select", { serverIdentifier: server.serverIdentifier }).then(refresh);
+          el("button", { class: "act ghost", text: selected ? "Selected" : "Select", onclick: function (e) {
+            runButton(e.target, function () {
+              return api("/api/servers/select", { serverIdentifier: server.serverIdentifier }, { label: "select connection" })
+                .then(refresh);
+            });
           } }),
-          el("button", { class: "act ghost", text: "Test", onclick: function () {
-            api("/api/servers/test", scoped({ serverIdentifier: server.serverIdentifier }));
+          el("button", { class: "act ghost", text: "Test", onclick: function (e) {
+            runButton(e.target, async function () {
+              var payload = await api("/api/servers/test", scoped({ serverIdentifier: server.serverIdentifier }), { label: "test connection" });
+              state.health[server.serverIdentifier] = {
+                state: payload && payload.success ? "ok" : "failed",
+                elapsed: payload ? payload.elapsedMs : 0,
+                message: payload ? payload.message : "No response."
+              };
+              renderHealth();
+            });
           } }),
-          el("button", { class: "act ghost", text: "Sync", onclick: function () {
-            api("/api/servers/sync", scoped({ serverIdentifier: server.serverIdentifier })).then(refresh);
+          el("button", { class: "act ghost", text: "Sync", onclick: function (e) {
+            runButton(e.target, async function () {
+              var payload = await api("/api/servers/sync", scoped({ serverIdentifier: server.serverIdentifier }), { label: "sync connection" });
+              if (payload && payload.success) { forgetDatabases(server.serverIdentifier); }
+              await refresh();
+            });
           } }),
-          el("button", { class: "act ghost", text: "Edit", onclick: function () {
-            openForm("Edit connection " + server.serverIdentifier, serverSpecs(server), function (body) {
-              body.serverIdentifier = server.serverIdentifier;
-              return api("/api/servers/update", body);
-            }, "Update");
+          el("button", { class: "act ghost", text: "History", onclick: function () {
+            openHistory("Connection history: " + serverLabel(server), { serverIdentifier: server.serverIdentifier });
           } }),
-          el("button", { class: "act danger", text: "Remove", onclick: function () {
+          el("button", { class: "act ghost", text: "Edit", onclick: function () { openServerForm(server); } }),
+          el("button", { class: "act danger", text: "Remove", onclick: function (e) {
             if (!confirm("Move connection '" + server.displayName + "' to the trash bin?")) { return; }
-            api("/api/servers/remove", { serverIdentifier: server.serverIdentifier }).then(refresh);
+            runButton(e.target, function () {
+              return api("/api/servers/remove", { serverIdentifier: server.serverIdentifier }, { label: "remove connection" })
+                .then(refresh);
+            });
           } })
         ])
       ]);
+      if (selected) { line.className = "selected"; }
+      return line;
     });
     host.appendChild(el("div", { class: "tablewrap" }, [el("table", {}, [
       el("thead", {}, [el("tr", {}, ["Id", "Display name", "Host", "Provider", "Admin", "Actions"].map(function (c) {
@@ -496,33 +1287,46 @@
         el("td", { text: entry.parentDatabaseName || "" }),
         el("td", { text: entry.deletedAtUtc }),
         el("td", { class: "actions" }, [
-          el("button", { class: "act ghost", text: "Restore", onclick: function () {
-            api("/api/trash/restore", { trashId: entry.trashId }).then(refresh);
+          el("button", { class: "act ghost", text: "Restore", onclick: function (e) {
+            runButton(e.target, function () {
+              return api("/api/trash/restore", { trashId: entry.trashId }, { label: "restore" }).then(refresh);
+            });
+          } }),
+          el("button", { class: "act ghost", text: "History", onclick: function () {
+            openHistory("Trash history: " + entry.displayName, { trashId: entry.trashId });
           } })
         ])
       ]);
     });
     host.appendChild(el("div", { class: "tablewrap" }, [el("table", {}, [
-      el("thead", {}, [el("tr", {}, ["Type", "Name", "Server", "Database", "Deleted (UTC)", ""].map(function (c) {
+      el("thead", {}, [el("tr", {}, ["Type", "Name", "Server", "Database", "Deleted (UTC)", "Actions"].map(function (c) {
         return el("th", { text: c });
       }))]),
       el("tbody", {}, rows)
     ])]));
   }
 
-  /* ---------- action cards --------------------------------------------- */
+  /* ---------- action cards ------------------------------------------------ */
 
   var ACTIONS = {
     databaseForms: [
       { title: "Create database", endpoint: "/api/databases/create", submit: "Create", scoped: true,
+        invalidates: true,
         specs: [{ name: "databaseName", label: "Database name" }] },
       { title: "Remove database", endpoint: "/api/databases/remove", submit: "Remove", scoped: true, danger: true,
-        specs: [{ name: "databaseName", label: "Database name" }] }
+        invalidates: true,
+        confirm: function (body) {
+          return "Drop database '" + (body.databaseName || "") + "' on the server?\n\n"
+            + "The config keeps a trash entry holding its user records and their stored passwords. "
+            + "The database itself cannot be brought back from here.";
+        },
+        specs: [{ name: "databaseName", label: "Database name", type: "database",
+                  hint: "Dropped on the server. The config entry is recoverable from the trash bin." }] }
     ],
     userForms: [
       { title: "Create user", endpoint: "/api/users/create", submit: "Create", scoped: true,
         specs: [
-          { name: "databaseName", label: "Database" },
+          { name: "databaseName", label: "Database", type: "database" },
           { name: "userName", label: "User name" },
           { name: "roles", label: "Roles (comma separated)", type: "list" },
           { name: "newUserPassword", label: "User password (blank generates one)", type: "password" }
@@ -535,39 +1339,54 @@
         ] },
       { title: "Add role", endpoint: "/api/users/roles/add", submit: "Add", scoped: true,
         specs: [
-          { name: "databaseName", label: "Database" },
+          { name: "databaseName", label: "Database", type: "database" },
           { name: "userName", label: "User name" },
           { name: "roles", label: "Roles (comma separated)", type: "list" }
         ] },
       { title: "Remove role", endpoint: "/api/users/roles/remove", submit: "Remove", scoped: true,
         specs: [
-          { name: "databaseName", label: "Database" },
+          { name: "databaseName", label: "Database", type: "database" },
           { name: "userName", label: "User name" },
           { name: "roles", label: "Roles (comma separated)", type: "list" }
         ] },
       { title: "Test user login", endpoint: "/api/users/test-login", submit: "Test", scoped: true,
         specs: [
-          { name: "databaseName", label: "Database" },
+          { name: "databaseName", label: "Database", type: "database" },
           { name: "userName", label: "User name" },
           { name: "newUserPassword", label: "Password (blank uses stored)", type: "password" }
         ] },
       { title: "Update password", endpoint: "/api/users/password", submit: "Update", scoped: true,
         specs: [
           { name: "userName", label: "User name" },
-          { name: "databaseName", label: "Database (optional)" },
+          { name: "databaseName", label: "Database (optional)", type: "database" },
           { name: "newUserPassword", label: "New password (blank generates one)", type: "password" }
         ] },
       { title: "Remove user", endpoint: "/api/users/remove", submit: "Remove", scoped: true, danger: true,
+        confirm: function (body) {
+          if (body.removalScope === "Database") { return null; }
+          return "This removes '" + (body.userName || "the user")
+            + "' from every database on this connection and drops the server login.\n\n"
+            + "The config entries go to the trash bin, but the changes on the server cannot be undone. Continue?";
+        },
         specs: [
           { name: "userName", label: "User name" },
-          { name: "databaseNames", label: "Databases (comma separated)", type: "list" },
-          { name: "removalScope", label: "Scope", type: "select", options: ["Both", "Database", "Server"] },
-          { name: "removeServerLogin", label: "Also remove the server login", type: "check" }
+          { name: "removalScope", label: "Scope", type: "select",
+            options: [
+              { value: "Database", label: "Database — only the databases listed below" },
+              { value: "Server", label: "Server — every database here, and the login" }
+            ],
+            hint: "Server drops the login itself, so it reaches every database on this connection "
+              + "whatever is listed below. The API also accepts Both, which does the same thing as Server." },
+          { name: "databaseNames", label: "Databases (comma separated)", type: "list",
+            hint: "Used only when the scope is Database." },
+          { name: "removeServerLogin", label: "Also remove the server login", type: "check",
+            hint: "Adds the login drop to a Database-scoped removal. The Server scope already does this." }
         ] }
     ],
     configForms: [
       { title: "Initialize config", endpoint: "/api/config/init", submit: "Initialize",
-        specs: function () { return serverSpecs(null); } },
+        specs: function () { return serverSpecs(null, null); },
+        rebuild: function (values) { return serverSpecs(null, values); } },
       { title: "Enable encryption", endpoint: "/api/config/encryption/enable", submit: "Enable",
         specs: [{ name: "encryptionPassword", label: "New encryption password", type: "password" }] },
       { title: "Disable encryption", endpoint: "/api/config/encryption/disable", submit: "Disable", danger: true,
@@ -576,6 +1395,37 @@
         specs: [{ name: "encryptionPassword", label: "Current encryption password", type: "password" }] }
     ]
   };
+
+  function findAction(title) {
+    var found = null;
+    Object.keys(ACTIONS).forEach(function (hostId) {
+      ACTIONS[hostId].forEach(function (action) { if (action.title === title) { found = action; } });
+    });
+    return found;
+  }
+
+  // Row actions reuse the same forms as the action cards, pre-filled from the row that was
+  // clicked, so a user name is never retyped just to change a role.
+  function openAction(title, prefill) {
+    var action = findAction(title);
+    if (!action) { return; }
+    var specs = (typeof action.specs === "function" ? action.specs() : action.specs).map(function (spec) {
+      return prefill && prefill[spec.name] !== undefined
+        ? Object.assign({}, spec, { value: prefill[spec.name] })
+        : spec;
+    });
+    openForm(action.title, specs, async function (body) {
+      // Asked here rather than on the button, so the question can name what was actually filled in.
+      if (action.confirm) {
+        var question = action.confirm(body);
+        if (question && !confirm(question)) { return null; }
+      }
+
+      var payload = await api(action.endpoint, action.scoped ? scoped(body) : body, { label: action.title.toLowerCase() });
+      if (payload && payload.success && action.invalidates) { forgetDatabases(state.serverId); }
+      return payload;
+    }, action.submit, action.rebuild ? { field: "provider", build: action.rebuild } : null);
+  }
 
   function renderActionCards() {
     Object.keys(ACTIONS).forEach(function (hostId) {
@@ -587,103 +1437,319 @@
         row.appendChild(el("button", {
           class: "act" + (action.danger ? " danger" : " ghost"),
           text: action.title,
-          onclick: function () {
-            var specs = typeof action.specs === "function" ? action.specs() : action.specs;
-            openForm(action.title, specs, function (body) {
-              return api(action.endpoint, action.scoped ? scoped(body) : body);
-            }, action.submit);
-          }
+          onclick: function () { openAction(action.title, null); }
         }));
       });
       host.appendChild(row);
     });
   }
 
-  /* ---------- wiring ---------------------------------------------------- */
+  /* ---------- panels ------------------------------------------------------ */
+
+  function showTab(name) {
+    document.querySelectorAll("nav button").forEach(function (button) {
+      button.classList.toggle("active", button.dataset.tab === name);
+    });
+    document.querySelectorAll(".panel").forEach(function (panel) {
+      panel.classList.toggle("active", panel.id === "tab-" + name);
+    });
+    writeSession("smTab", name);
+  }
+
+  // Both of these need a database, and neither can guess one, so say so rather than
+  // sending a request the server will only reject.
+  function requireDatabase() {
+    var database = currentDatabase();
+    if (!database) {
+      toast({ message: "Choose a database in the bar at the top first." }, false);
+      $("ctxDatabase").focus();
+      return null;
+    }
+    return database;
+  }
+
+  function renderDatabaseList(payload) {
+    renderGrid("dbResult", {
+      columns: ["Database"],
+      rows: (payload.data.databases || []).map(function (name) { return [name]; }),
+      elapsed: payload.elapsedMs,
+      name: "databases",
+      note: "row actions work on that database",
+      emptyText: "No user databases were found.",
+      isSelected: function (row) { return row[0] === currentDatabase(); },
+      actions: function (row) {
+        var name = row[0];
+        return [
+          el("button", { class: "act ghost", text: "Use", onclick: function () {
+            chooseDatabase(name);
+            renderDatabaseList(payload);
+          } }),
+          el("button", { class: "act ghost", text: "Tables", onclick: function (e) {
+            chooseDatabase(name);
+            runButton(e.target, showTables);
+          } }),
+          el("button", { class: "act ghost", text: "Users", onclick: function (e) {
+            chooseDatabase(name);
+            showTab("users");
+            runButton(e.target, showUsers);
+          } }),
+          el("button", { class: "act ghost", text: "History", onclick: function () {
+            openHistory("Database history: " + name, { serverIdentifier: state.serverId, databaseName: name });
+          } }),
+          el("button", { class: "act danger", text: "Drop", onclick: function (e) {
+            if (!confirm("Drop database '" + name + "'? The config keeps a trash entry, the server does not.")) { return; }
+            runButton(e.target, async function () {
+              var result = await api("/api/databases/remove", scoped({ databaseName: name }), { label: "remove database" });
+              if (result && result.success) { forgetDatabases(state.serverId); await refresh(); }
+            });
+          } })
+        ];
+      }
+    });
+  }
+
+  async function showTables() {
+    var database = requireDatabase();
+    if (!database) { return; }
+    var payload = await api("/api/databases/tables", scoped({
+      databaseName: database,
+      maxRows: Number($("tablesMax").value) || null
+    }), { label: "list tables" });
+    renderQueryResult("dbResult", payload, "tables");
+  }
+
+  async function showUsers() {
+    var database = requireDatabase();
+    if (!database) { return; }
+    var payload = await api("/api/users", scoped({ databaseName: database }), { label: "show users" });
+    if (!payload || !payload.success || !payload.data) { return; }
+    renderGrid("userResult", {
+      columns: ["User", "Login", "Roles"],
+      rows: (payload.data.users || []).map(function (user) { return [user.userName, user.loginName, user.roles]; }),
+      elapsed: payload.elapsedMs,
+      name: "users-" + database,
+      emptyText: "No users were found in this database.",
+      actions: function (row) {
+        var userName = row[0];
+        return [
+          el("button", { class: "act ghost", text: "Roles", onclick: function () {
+            openAction("Add role", { userName: userName, databaseName: database });
+          } }),
+          el("button", { class: "act ghost", text: "Password", onclick: function () {
+            openAction("Update password", { userName: userName, databaseName: database });
+          } }),
+          el("button", { class: "act ghost", text: "Test login", onclick: function () {
+            openAction("Test user login", { userName: userName, databaseName: database });
+          } }),
+          el("button", { class: "act ghost", text: "History", onclick: function () {
+            openHistory("User history: " + userName, {
+              serverIdentifier: state.serverId, databaseName: database, userName: userName
+            });
+          } }),
+          el("button", { class: "act danger", text: "Remove", onclick: function () {
+            openAction("Remove user", { userName: userName, databaseNames: database, removalScope: "Database" });
+          } })
+        ];
+      }
+    });
+  }
+
+  /* ---------- query console ----------------------------------------------- */
+
+  var WRITE_PATTERN = /\b(insert|update|delete|drop|truncate|alter|create|grant|revoke|merge|exec|execute|call)\b/i;
+  var READ_PATTERN = /^\s*(select|with|show|explain|describe|desc|pragma)\b/i;
+
+  function statementText() {
+    var textarea = $("queryText");
+    var selection = textarea.value.substring(textarea.selectionStart, textarea.selectionEnd).trim();
+    return { text: selection || textarea.value, selectionOnly: !!selection };
+  }
+
+  // The console can do anything the admin login can, so a write says so before it runs, and
+  // read-only mode refuses outright rather than trusting the confirmation.
+  function allowedToRun(statement) {
+    var writes = WRITE_PATTERN.test(statement);
+    if ($("readOnlyToggle").checked && (writes || !READ_PATTERN.test(statement))) {
+      toast({ message: "Read-only mode is on, so only SELECT-shaped statements run.",
+              details: ["Clear the read-only box to run this."] }, false);
+      return false;
+    }
+    if (!writes || !$("guardToggle").checked) { return true; }
+
+    var unqualified = /\b(update|delete)\b/i.test(statement) && !/\bwhere\b/i.test(statement);
+    var server = selectedServer();
+    return confirm(
+      (unqualified ? "This UPDATE or DELETE has no WHERE clause.\n\n" : "This statement writes to the database.\n\n")
+      + "Run it against " + (server ? serverLabel(server) : "the server")
+      + " · " + (currentDatabase() || (server ? defaultDatabase(server) : "the default database")) + "?");
+  }
+
+  function rememberQuery(statement) {
+    state.queryHistory = [statement].concat(state.queryHistory.filter(function (item) { return item !== statement; }))
+      .slice(0, HISTORY_LIMIT);
+    state.historyIndex = -1;
+    writeSession("smQueries", state.queryHistory);
+    renderQueryHistory();
+  }
+
+  function renderQueryHistory() {
+    var select = $("queryHistory");
+    select.textContent = "";
+    select.appendChild(el("option", { value: "", text: state.queryHistory.length ? "Recall a statement…" : "Nothing run yet" }));
+    state.queryHistory.forEach(function (statement, index) {
+      var label = statement.replace(/\s+/g, " ").trim();
+      select.appendChild(el("option", { value: String(index), text: label.length > 70 ? label.slice(0, 70) + "…" : label }));
+    });
+    select.value = "";
+  }
+
+  async function runQuery() {
+    var statement = statementText();
+    if (!statement.text.trim()) {
+      toast({ message: "Type a statement first." }, false);
+      return;
+    }
+    if (!allowedToRun(statement.text)) { return; }
+
+    rememberQuery(statement.text.trim());
+    $("cancelQueryBtn").hidden = false;
+    try {
+      var payload = await api("/api/query", scoped({
+        databaseName: currentDatabase() || null,
+        query: statement.text,
+        maxRows: Number($("queryMax").value) || null
+      }), { label: "query" });
+      if (payload && payload.success && payload.data) {
+        renderGrid("queryResult", {
+          columns: payload.data.columns || [],
+          rows: payload.data.rows || [],
+          truncated: payload.data.truncated,
+          elapsed: payload.elapsedMs,
+          name: "query",
+          note: statement.selectionOnly ? "selection only" : null,
+          emptyText: payload.data.recordsAffected >= 0
+            ? payload.data.recordsAffected + " row(s) affected."
+            : "No rows returned."
+        });
+      }
+    } finally {
+      $("cancelQueryBtn").hidden = true;
+    }
+  }
+
+  function walkHistory(direction) {
+    if (!state.queryHistory.length) { return; }
+    state.historyIndex = Math.min(state.queryHistory.length - 1, Math.max(-1, state.historyIndex + direction));
+    $("queryText").value = state.historyIndex < 0 ? "" : state.queryHistory[state.historyIndex];
+  }
+
+  /* ---------- wiring ------------------------------------------------------ */
 
   document.querySelectorAll("nav button").forEach(function (button) {
-    button.addEventListener("click", function () {
-      document.querySelectorAll("nav button").forEach(function (b) { b.classList.remove("active"); });
-      document.querySelectorAll(".panel").forEach(function (p) { p.classList.remove("active"); });
-      button.classList.add("active");
-      $("tab-" + button.dataset.tab).classList.add("active");
-    });
+    button.addEventListener("click", function () { showTab(button.dataset.tab); });
   });
 
   document.querySelectorAll("[data-post]").forEach(function (button) {
-    button.addEventListener("click", async function () {
-      var payload = await api(button.dataset.post, scoped({}));
-      renderResult("dbResult", payload, button.dataset.render);
+    button.addEventListener("click", function () {
+      runButton(button, async function () {
+        var payload = await api(button.dataset.post, scoped({}), { label: button.textContent.toLowerCase() });
+        if (!payload || !payload.success || !payload.data) { return; }
+        if (button.dataset.render === "databases") {
+          state.databaseCache[state.serverId] = payload.data.databases || [];
+          renderContext();
+          renderDatabaseList(payload);
+          return;
+        }
+        renderQueryResult("dbResult", payload, "result");
+      });
     });
   });
 
-  $("showTablesBtn").addEventListener("click", async function () {
-    var payload = await api("/api/databases/tables", scoped({
-      databaseName: $("tablesDb").value.trim() || null,
-      maxRows: Number($("tablesMax").value) || null
-    }));
-    renderResult("dbResult", payload, "table");
+  $("showTablesBtn").addEventListener("click", function (e) { runButton(e.target, showTables); });
+  $("showUsersBtn").addEventListener("click", function (e) { runButton(e.target, showUsers); });
+  $("runQueryBtn").addEventListener("click", function (e) { runButton(e.target, runQuery); });
+  $("cancelQueryBtn").addEventListener("click", function () {
+    api("/api/cancel", {}, { label: "cancel" });
+  });
+  $("queryHistory").addEventListener("change", function () {
+    var index = $("queryHistory").value;
+    if (index === "") { return; }
+    $("queryText").value = state.queryHistory[Number(index)];
+    $("queryHistory").value = "";
+    $("queryText").focus();
+  });
+  $("queryText").addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runButton($("runQueryBtn"), runQuery); return; }
+    if (e.key === "ArrowUp" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); walkHistory(1); return; }
+    if (e.key === "ArrowDown" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); walkHistory(-1); }
   });
 
-  $("showUsersBtn").addEventListener("click", async function () {
-    var payload = await api("/api/users", scoped({ databaseName: $("usersDb").value.trim() || null }));
-    if (payload && payload.success && payload.data) {
-      renderTable("userResult", ["User", "Login", "Roles"],
-        (payload.data.users || []).map(function (u) { return [u.userName, u.loginName, u.roles]; }), false);
-    }
+  $("addServerBtn").addEventListener("click", function () { openServerForm(null); });
+
+  $("unlockBtn").addEventListener("click", function (e) {
+    runButton(e.target, function () {
+      return api("/api/session/unlock", { encryptionPassword: $("unlockPassword").value }, { label: "unlock" })
+        .then(function () { $("unlockPassword").value = ""; return refresh(); });
+    });
+  });
+  $("lockBtn").addEventListener("click", function (e) {
+    runButton(e.target, function () { return api("/api/session/lock", {}, { label: "lock" }).then(refresh); });
+  });
+  $("saveConfigBtn").addEventListener("click", function (e) {
+    runButton(e.target, function () { return api("/api/config/save", {}, { label: "save config" }); });
+  });
+  $("themeSelect").addEventListener("change", function () { applyTheme($("themeSelect").value); });
+  $("setThemeBtn").addEventListener("click", function (e) {
+    runButton(e.target, function () {
+      return api("/api/theme", { themeName: $("themeSelect").value }, { label: "save theme" }).then(refresh);
+    });
+  });
+  $("refreshBtn").addEventListener("click", function (e) { runButton(e.target, refresh); });
+  $("shutdownBtn").addEventListener("click", function () {
+    if (confirm("Stop the web UI server?")) { api("/api/shutdown", {}, { label: "shutdown" }); }
+  });
+  $("clearActivityBtn").addEventListener("click", function () { state.activity = []; renderActivity(); });
+  $("backupBtn").addEventListener("click", function (e) {
+    runButton(e.target, async function () {
+      var payload = await api("/api/config/backup", {}, { label: "backup config" });
+      var host = $("backupResult");
+      host.textContent = "";
+      if (payload && payload.success && payload.data) {
+        host.appendChild(el("pre", { text: payload.data.backupPath }));
+      }
+    });
   });
 
-  async function runQuery() {
-    var payload = await api("/api/query", scoped({
-      databaseName: $("queryDb").value.trim() || null,
-      query: $("queryText").value,
-      maxRows: Number($("queryMax").value) || null
-    }));
-    renderResult("queryResult", payload, "table");
+  $("ctxServer").addEventListener("change", function () {
+    var serverIdentifier = $("ctxServer").value;
+    if (!serverIdentifier) { return; }
+    api("/api/servers/select", { serverIdentifier: serverIdentifier }, { label: "select connection" }).then(refresh);
+  });
+  $("ctxDatabase").addEventListener("input", rememberDatabase);
+  $("ctxDatabase").addEventListener("change", rememberDatabase);
+  $("reloadDatabasesBtn").addEventListener("click", function (e) {
+    runButton(e.target, function () {
+      forgetDatabases(state.serverId);
+      return loadDatabases(false);
+    });
+  });
+  $("healthPill").addEventListener("click", function () { testConnection(false); });
+  $("adminPassword").addEventListener("input", renderAdminState);
+
+  function renderAdminState() {
+    var pill = $("adminState");
+    var held = !!$("adminPassword").value;
+    pill.className = "pill " + (held ? "on" : "");
+    pill.textContent = held ? "admin password: held in this tab" : "admin password: not set";
   }
 
-  $("runQueryBtn").addEventListener("click", runQuery);
-  $("queryText").addEventListener("keydown", function (e) {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runQuery(); }
-  });
-
-  $("addServerBtn").addEventListener("click", function () {
-    openForm("Add connection", serverSpecs(null), function (body) { return api("/api/servers/add", body); }, "Add");
-  });
-
-  $("unlockBtn").addEventListener("click", function () {
-    api("/api/session/unlock", { encryptionPassword: $("unlockPassword").value }).then(function () {
-      $("unlockPassword").value = "";
-      refresh();
-    });
-  });
-  $("lockBtn").addEventListener("click", function () { api("/api/session/lock", {}).then(refresh); });
-  $("saveConfigBtn").addEventListener("click", function () { api("/api/config/save", {}); });
-  $("setThemeBtn").addEventListener("click", function () {
-    api("/api/theme", { themeName: $("themeSelect").value }).then(refresh);
-  });
-  $("refreshBtn").addEventListener("click", refresh);
-  $("shutdownBtn").addEventListener("click", function () {
-    if (confirm("Stop the web UI server?")) { api("/api/shutdown", {}); }
-  });
-
   async function refresh() {
-    var payload = null;
-    try {
-      var response = await fetch("/api/state", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Auth-Token": TOKEN },
-        body: "{}"
-      });
-      payload = await response.json();
-    } catch (err) {
-      toast({ message: "Could not reach the server." }, false);
-      return;
-    }
-
+    var payload = await api("/api/state", {}, { quiet: true, label: "state" });
     if (!payload.data) { toast(payload, false); return; }
 
     state.themes = payload.data.themes || [];
+    state.palettes = {};
+    (payload.data.palettes || []).forEach(function (palette) { state.palettes[palette.name] = palette; });
     state.providers = payload.data.providers || [];
     state.trash = payload.data.trash || [];
     state.config = payload.data.config || null;
@@ -717,13 +1783,22 @@
     state.themes.forEach(function (theme) {
       themeSelect.appendChild(el("option", { value: theme, text: theme }));
     });
-    if (state.config && state.config.themeName) { themeSelect.value = state.config.themeName; }
+    if (state.config && state.config.themeName) {
+      themeSelect.value = state.config.themeName;
+      applyTheme(state.config.themeName);
+    }
 
+    renderContext();
     renderServers();
     renderTrash();
+    await ensureConnectionChecked();
   }
 
   renderActionCards();
+  renderActivity();
+  renderQueryHistory();
+  renderAdminState();
+  showTab(readSession("smTab", "connections"));
   refresh();
 })();
 </script>

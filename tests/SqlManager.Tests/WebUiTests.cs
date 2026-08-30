@@ -749,4 +749,85 @@ public sealed class WebUiAssetTests
         Assert.NotNull(stream);
         Assert.True(stream!.Length > 0);
     }
+
+    /// <summary>
+    /// The connection and the database are chosen once, in the context bar, and every panel
+    /// works against that choice. A per-panel database box would bring the old drift back.
+    /// </summary>
+    [Fact]
+    public void TheFrontEndChoosesTheConnectionAndDatabaseInOnePlace()
+    {
+        var page = ReadFrontEnd();
+
+        Assert.Contains("id=\"ctxServer\"", page, StringComparison.Ordinal);
+        Assert.Contains("id=\"ctxDatabase\"", page, StringComparison.Ordinal);
+        Assert.Contains("id=\"ctxSummary\"", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("id=\"tablesDb\"", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("id=\"usersDb\"", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("id=\"queryDb\"", page, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Every panel restates the target, so a result is never read against the wrong server.
+    /// </summary>
+    [Fact]
+    public void TheFrontEndShowsTheTargetOnEveryPanel()
+    {
+        var page = ReadFrontEnd();
+
+        Assert.Contains("id=\"scopeDatabases\"", page, StringComparison.Ordinal);
+        Assert.Contains("id=\"scopeUsers\"", page, StringComparison.Ordinal);
+        Assert.Contains("id=\"scopeQuery\"", page, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The console can do anything the admin login can, so its guards ship with the page.
+    /// </summary>
+    [Fact]
+    public void TheFrontEndCarriesTheConsoleGuards()
+    {
+        var page = ReadFrontEnd();
+
+        Assert.Contains("id=\"guardToggle\"", page, StringComparison.Ordinal);
+        Assert.Contains("id=\"readOnlyToggle\"", page, StringComparison.Ordinal);
+        Assert.Contains("id=\"cancelQueryBtn\"", page, StringComparison.Ordinal);
+        Assert.Contains("id=\"queryHistory\"", page, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Toasts expire and take their details with them, so the page keeps its own record.
+    /// </summary>
+    [Fact]
+    public void TheFrontEndKeepsAnActivityLogAndABusyIndicator()
+    {
+        var page = ReadFrontEnd();
+
+        Assert.Contains("id=\"activityTable\"", page, StringComparison.Ordinal);
+        Assert.Contains("id=\"busy\"", page, StringComparison.Ordinal);
+        Assert.Contains("id=\"healthPill\"", page, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Only the front end knows how a result should be worked with, so it owns the CSV,
+    /// the filter, and the sort rather than asking the server for another shape of the rows.
+    /// </summary>
+    [Fact]
+    public void TheFrontEndOffersResultsAsSomethingToWorkWith()
+    {
+        var page = ReadFrontEnd();
+
+        Assert.Contains("Copy CSV", page, StringComparison.Ordinal);
+        Assert.Contains("Download CSV", page, StringComparison.Ordinal);
+        Assert.Contains("Filter rows", page, StringComparison.Ordinal);
+        Assert.Contains("class: \"sortable\"", page, StringComparison.Ordinal);
+    }
+
+    private static string ReadFrontEnd()
+    {
+        using var stream = typeof(WebUiAssets).Assembly
+            .GetManifestResourceStream("SqlManager.Web.wwwroot.index.html");
+        Assert.NotNull(stream);
+        using var reader = new StreamReader(stream!);
+        return reader.ReadToEnd();
+    }
 }
