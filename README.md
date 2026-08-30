@@ -5,10 +5,14 @@
 ## Highlights
 
 - Manage multiple SQL Server, PostgreSQL, and MySQL/MariaDB connections from one `sql-config.json`
+- Add, edit, and remove connections; removed entries move to the trash bin instead of disappearing
 - Create and remove databases, create users, update passwords, show users and databases, and manage roles
+- Inspect a server without leaving the tool: database sizes, table listings with row counts, active sessions, and an ad-hoc query console
 - Use the CLI for scripting or the TUI for interactive day-to-day administration
+- Emit machine-readable output with `--json`, or trim text output to failures and data with `--quiet`
 - Configure provider-aware connection settings per server: port, admin database, SQL Server trust mode, PostgreSQL SSL mode, MySQL SSL mode, pooling, MySQL public key retrieval, and per-server timeouts
 - Protect the config at rest with Argon2id-derived encryption and AES-256-GCM, with migration support for older encrypted config formats
+- Write the config atomically and keep the previous revision as a `sql-config.json.bak` sibling
 - Track selected connection, theme preference, version history, and deleted config entries in a built-in trash bin
 - Build and publish self-contained single-file binaries for Windows, macOS, Linux, and musl targets
 
@@ -18,10 +22,13 @@ Treat `sql-config.json` as sensitive data.
 
 When config encryption is disabled, stored admin and user passwords may be written in plaintext. When config encryption is enabled, the full config payload is encrypted at rest and stored connection strings remain masked.
 
+Every save writes to a temporary file and then replaces the config, keeping the previous revision as `sql-config.json.bak`. That backup holds the same secrets as the config itself, so treat it with the same care and include it in any cleanup.
+
 ## Repository Layout
 
 - `src/SqlManager`: current .NET 10 application
-- `tests/SqlManager.Tests`: xUnit test project
+- `tests/SqlManager.Tests`: xUnit v3 test project
+- `global.json`: opts `dotnet test` into the Microsoft.Testing.Platform runner used by xUnit v3
 - `build.ps1`: local build and publish helper
 - `test.ps1`: restore and test helper
 - `sql-manager.ps1`: older PowerShell implementation retained in the repo; the primary app is the .NET project under `src/SqlManager`
@@ -161,12 +168,23 @@ Current top-level commands:
 - `view-config`
 - `init-config`
 - `add-server`
+- `edit-server`
+- `remove-server`
 - `select-server`
 - `sync-server`
+- `test-connection`
+- `set-theme`
+- `show-trash`
+- `restore-trash`
 - `show-databases`
+- `show-database-sizes`
+- `show-tables`
+- `show-connections`
+- `run-query`
 - `create-database`
 - `remove-database`
 - `create-user`
+- `set-user-access`
 - `add-role`
 - `remove-role`
 - `show-users`
@@ -183,6 +201,8 @@ Compatibility notes:
 - `sql-manager --version` is supported in addition to `sql-manager version`
 - PowerShell-style compatibility is still supported, for example `--action CreateUser`
 - Many server-scoped commands can reuse the selected connection and stored admin credentials from config when those options are omitted
+- `--json` prints one result document per command and implies `--non-interactive`; `--quiet` keeps text output but prints only failures and data tables
+- Slash-prefixed switches such as `/json` are accepted on Windows only, so absolute POSIX paths work as option values on Linux and macOS
 
 ## Examples
 
@@ -240,6 +260,57 @@ Remove a role from a user:
 .\sql-manager.exe remove-role --server-name sql01.contoso.local --admin-username sa --admin-password "Secret123!" --database-name LabDB --user-name LabDBUser --roles db_datareader
 ```
 
+Remove a connection from the config (the entry moves to the trash bin; nothing is dropped on the server):
+
+```powershell
+.\sql-manager.exe remove-server --server-identifier 2
+```
+
+List the trash bin and recover an entry:
+
+```powershell
+.\sql-manager.exe show-trash
+.\sql-manager.exe restore-trash --trash-id 85cd9764199845b784b3980479172
+```
+
+Check that a stored connection still works before running anything against it:
+
+```powershell
+.\sql-manager.exe test-connection --server-identifier 1 --admin-password "Secret123!"
+```
+
+Review database sizes, table row counts, and active sessions:
+
+```powershell
+.\sql-manager.exe show-database-sizes --admin-password "Secret123!"
+.\sql-manager.exe show-tables --database-name LabDB --admin-password "Secret123!"
+.\sql-manager.exe show-connections --admin-password "Secret123!"
+```
+
+Run an ad-hoc statement, inline or from a file:
+
+```powershell
+.\sql-manager.exe run-query --database-name LabDB --query "SELECT TOP 10 * FROM dbo.Orders;" --admin-password "Secret123!"
+.\sql-manager.exe run-query --database-name LabDB --query-file .\reports\daily.sql --max-rows 2000 --admin-password "Secret123!"
+```
+
+Set a user's access across several databases in one call, revoking one of them:
+
+```powershell
+.\sql-manager.exe set-user-access --user-name LabDBUser --access "LabDB=db_owner,db_datareader" --access "ScratchDB=" --admin-password "Secret123!"
+```
+
+Script against the CLI with JSON output:
+
+```powershell
+$databases = .\sql-manager.exe show-databases --admin-password "Secret123!" --json | ConvertFrom-Json
+$databases.data.databases
+```
+
+```bash
+sql-manager show-tables --database-name LabDB --admin-password "Secret123!" --json | jq -r '.data.rows[][0]'
+```
+
 Test a stored or supplied user login:
 
 ```powershell
@@ -278,8 +349,9 @@ Running `sql-manager` with no arguments opens the full-screen terminal UI.
 
 Current TUI areas include:
 
-- Server management: select active server, add or edit a connection, sync configuration, and show or manage databases
+- Server management: select active server, add, edit, or remove a connection, sync configuration, and show or manage databases
 - User management: create users, manage roles, show users, test user logins, remove users, and update passwords
+- Server insights: test the connection, review database sizes, list tables with row counts, inspect active sessions, and run ad-hoc SQL in the query console (Ctrl+R runs the statement)
 - Configuration menu: save, view config, initialize config, change theme, toggle password encryption, inspect the trash bin, and refresh from disk
 - Help and About views: version details, command reference, repository URL, and general navigation help
 
@@ -290,6 +362,12 @@ Run validation locally:
 ```powershell
 .\test.ps1 -Configuration Release
 ```
+
+Testing notes:
+
+- The test project targets xUnit v3, which runs on Microsoft.Testing.Platform rather than VSTest
+- `global.json` carries the `test.runner` opt-in that .NET 10 requires for that runner
+- Under this runner `dotnet test` takes the project via `--project <path>`, and it rejects `--nologo`
 
 Build debug output:
 

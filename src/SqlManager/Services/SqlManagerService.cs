@@ -276,7 +276,7 @@ internal sealed class SqlManagerService
                 : adminDatabase!;
 
             server.ServerIdentifier = currentName;
-            server.DisplayName = string.IsNullOrWhiteSpace(displayName) ? newServerName : displayName.Trim();
+            server.DisplayName = ResolveUpdatedDisplayName(displayName, server.DisplayName, server.ServerName, newServerName);
             server.ServerName = newServerName;
             server.Provider = normalizedProvider;
             server.Port = port;
@@ -337,6 +337,36 @@ internal sealed class SqlManagerService
             return OperationResult.Success($"Selected connection '{ServerConnections.GetSelectionDisplay(server)}'.");
         });
 
+    public Task<OperationResult> RemoveServerAsync(CommandOptions options, CancellationToken cancellationToken)
+        => ExecuteAsync(async () =>
+        {
+            var requestedServer = Require(options.ServerIdentifier ?? options.ServerName, "RemoveServer requires a server identifier.");
+            var config = await LoadEditableConfigAsync(options.ConfigPath, options.EncryptionPassword, cancellationToken);
+            var server = FindServer(config, requestedServer)
+                ?? throw new UserInputException($"Connection '{requestedServer}' was not found in the config.");
+
+            var serverIdentifier = ServerConnections.GetIdentifier(server);
+            var serverDisplay = ServerConnections.GetSelectionDisplay(server);
+            var trackedDatabases = server.Databases.Count;
+            var trackedUsers = server.Databases.Sum(database => database.Users.Count);
+
+            SoftDeleteServer(config, server);
+
+            if (config.SelectedServerName.Equals(serverIdentifier, StringComparison.OrdinalIgnoreCase))
+            {
+                config.SelectedServerName = config.Servers.Count > 0
+                    ? ServerConnections.GetIdentifier(config.Servers[0])
+                    : string.Empty;
+            }
+
+            await SaveEditableConfigAsync(options.ConfigPath, config, options.EncryptionPassword, cancellationToken);
+
+            return OperationResult.Success(
+                $"Removed connection '{serverDisplay}' from the config.",
+                $"The connection was moved to the trash bin with {trackedDatabases} tracked database(s) and {trackedUsers} tracked user record(s).",
+                "Nothing was dropped on the live server. Only the stored configuration entry was removed.");
+        });
+
     public Task<OperationResult> SaveConfigAsync(string configPath, string? encryptionPassword, CancellationToken cancellationToken)
         => ExecuteAsync(async () =>
         {
@@ -349,7 +379,14 @@ internal sealed class SqlManagerService
         => ExecuteAsync(async () =>
         {
             var config = await LoadEditableConfigAsync(configPath, encryptionPassword, cancellationToken);
-            config.ThemeName = TerminalThemeCatalog.NormalizeThemeName(themeName);
+            var normalizedThemeName = TerminalThemeCatalog.NormalizeThemeName(themeName);
+            if (!string.IsNullOrWhiteSpace(themeName)
+                && !normalizedThemeName.Equals(themeName.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new UserInputException($"Theme '{themeName}' is not available. Known themes: {string.Join(", ", TerminalThemeCatalog.GetThemeNames())}.");
+            }
+
+            config.ThemeName = normalizedThemeName;
             await SaveEditableConfigAsync(configPath, config, encryptionPassword, cancellationToken);
             return OperationResult.Success($"Theme set to '{config.ThemeName}'.");
         });
@@ -425,6 +462,101 @@ internal sealed class SqlManagerService
                 ? $"No user databases were found on '{context.ServerName}'."
                 : $"Retrieved {databaseNames.Count} database(s) from '{context.ServerName}'.";
             return OperationResult<IReadOnlyList<string>>.Success(databaseNames, message);
+        });
+
+    public Task<OperationResult<QueryResultSet>> ShowDatabaseSizesAsync(CommandOptions options, CancellationToken cancellationToken)
+        => ExecuteAsync(async () =>
+        {
+            var context = await ResolveServerContextAsync(options, true, cancellationToken);
+            var adminPassword = Require(context.AdminPassword, "ShowDatabaseSizes requires AdminPassword.");
+            var resultSet = await QueryResultSetAsync(
+                context,
+                adminPassword,
+                BuildDatabaseSizesQuery(context.Provider),
+                context.AdminDatabase,
+                ResolveMaxRows(options),
+                cancellationToken);
+
+            return OperationResult<QueryResultSet>.Success(
+                resultSet,
+                $"Retrieved size information for {resultSet.Rows.Count} database(s) on '{context.ServerName}'.");
+        });
+
+    public Task<OperationResult<QueryResultSet>> ShowTablesAsync(CommandOptions options, CancellationToken cancellationToken)
+        => ExecuteAsync(async () =>
+        {
+            var context = await ResolveServerContextAsync(options, true, cancellationToken);
+            var adminPassword = Require(context.AdminPassword, "ShowTables requires AdminPassword.");
+            var databaseName = Require(options.DatabaseName, "ShowTables requires DatabaseName.");
+            var resultSet = await QueryResultSetAsync(
+                context,
+                adminPassword,
+                BuildShowTablesQuery(context.Provider, databaseName),
+                GetAdministrativeExecutionDatabase(context, databaseName),
+                ResolveMaxRows(options),
+                cancellationToken);
+
+            var message = resultSet.Rows.Count == 0
+                ? $"No tables were found in '{databaseName}' on '{context.ServerName}'."
+                : $"Retrieved {resultSet.Rows.Count} table(s) from '{databaseName}' on '{context.ServerName}'.";
+            return OperationResult<QueryResultSet>.Success(resultSet, message);
+        });
+
+    public Task<OperationResult<QueryResultSet>> ShowConnectionsAsync(CommandOptions options, CancellationToken cancellationToken)
+        => ExecuteAsync(async () =>
+        {
+            var context = await ResolveServerContextAsync(options, true, cancellationToken);
+            var adminPassword = Require(context.AdminPassword, "ShowConnections requires AdminPassword.");
+            var resultSet = await QueryResultSetAsync(
+                context,
+                adminPassword,
+                BuildShowConnectionsQuery(context.Provider),
+                context.AdminDatabase,
+                ResolveMaxRows(options),
+                cancellationToken);
+
+            var message = resultSet.Rows.Count == 0
+                ? $"No client sessions are currently connected to '{context.ServerName}'."
+                : $"Retrieved {resultSet.Rows.Count} active session(s) from '{context.ServerName}'.";
+            return OperationResult<QueryResultSet>.Success(resultSet, message);
+        });
+
+    public Task<OperationResult<QueryResultSet>> RunQueryAsync(CommandOptions options, CancellationToken cancellationToken)
+        => ExecuteAsync(async () =>
+        {
+            var context = await ResolveServerContextAsync(options, true, cancellationToken);
+            var adminPassword = Require(context.AdminPassword, "RunQuery requires AdminPassword.");
+            var query = Require(options.Query, "RunQuery requires Query.");
+            var databaseName = string.IsNullOrWhiteSpace(options.DatabaseName)
+                ? context.AdminDatabase
+                : options.DatabaseName!;
+            var maxRows = ResolveMaxRows(options);
+
+            // Ad-hoc statements run against the database the caller named, including on MySQL
+            // where administrative work is otherwise routed through the admin database.
+            var resultSet = await QueryResultSetAsync(
+                context,
+                adminPassword,
+                query,
+                databaseName,
+                maxRows,
+                cancellationToken);
+
+            var details = new List<string>();
+            if (resultSet.Truncated)
+            {
+                details.Add($"Output was truncated at {maxRows} row(s). Pass --max-rows to raise the limit.");
+            }
+
+            if (resultSet.Columns.Count == 0 && resultSet.RecordsAffected >= 0)
+            {
+                details.Add($"{resultSet.RecordsAffected} row(s) affected.");
+            }
+
+            var message = resultSet.Columns.Count == 0
+                ? $"Statement completed on '{databaseName}' at '{context.ServerName}'."
+                : $"Query returned {resultSet.Rows.Count} row(s) from '{databaseName}' on '{context.ServerName}'.";
+            return OperationResult<QueryResultSet>.Success(resultSet, message, details.ToArray());
         });
 
     public Task<OperationResult> CreateDatabaseAsync(CommandOptions options, CancellationToken cancellationToken)
@@ -1569,6 +1701,27 @@ END
             $"Users: {(database.Users.Count == 0 ? "<none>" : string.Join(", ", database.Users.Select(user => user.Username).OrderBy(name => name, StringComparer.OrdinalIgnoreCase)))}"
         ]);
 
+    /// <summary>
+    /// An explicit display name always wins. Otherwise a label that merely mirrored the old server
+    /// name follows the rename, while a deliberate custom label is preserved.
+    /// </summary>
+    private static string ResolveUpdatedDisplayName(
+        string? requestedDisplayName,
+        string previousDisplayName,
+        string previousServerName,
+        string newServerName)
+    {
+        if (!string.IsNullOrWhiteSpace(requestedDisplayName))
+        {
+            return requestedDisplayName.Trim();
+        }
+
+        return string.IsNullOrWhiteSpace(previousDisplayName)
+            || string.Equals(previousDisplayName, previousServerName, StringComparison.OrdinalIgnoreCase)
+                ? newServerName
+                : previousDisplayName;
+    }
+
     private static string BuildUserVersionDetails(ServerConfig server, DatabaseConfig database, UserConfig user)
         => string.Join(Environment.NewLine,
         [
@@ -1859,6 +2012,13 @@ END
         }
     }
 
+    private void SoftDeleteServer(SqlManagerConfig config, ServerConfig server)
+    {
+        AddVersion(server.VersionHistory, "Moved to trash.", BuildServerVersionDetails(server));
+        config.Trash.Add(CreateTrashEntry(TrashEntryTypeServer, server.EntryId, ServerConnections.GetSelectionDisplay(server), ServerConnections.GetIdentifier(server), string.Empty, BuildServerVersionDetails(server), SerializeTrashPayload(server), server.VersionHistory));
+        config.Servers = config.Servers.Where(candidate => !ReferenceEquals(candidate, server)).ToList();
+    }
+
     private void SoftDeleteDatabase(SqlManagerConfig config, ServerConfig server, string databaseName, string? encryptionPassword)
     {
         var database = server.Databases.FirstOrDefault(candidate => candidate.DatabaseName.Equals(databaseName, StringComparison.OrdinalIgnoreCase));
@@ -1998,6 +2158,21 @@ END
         }
 
         return await _mySqlGateway.ExecuteScalarIntAsync(context.ServerName, context.Port, username, password, query, database, context.Timeouts, context.MySqlSslMode, context.MySqlPooling, context.MySqlAllowPublicKeyRetrieval, cancellationToken);
+    }
+
+    private async Task<QueryResultSet> QueryResultSetAsync(ResolvedServerContext context, string adminPassword, string query, string database, int maxRows, CancellationToken cancellationToken)
+    {
+        if (IsSqlServer(context.Provider))
+        {
+            return await _sqlServerGateway.QueryResultSetAsync(context.ServerName, context.Port, context.AdminUsername, adminPassword, query, database, context.Timeouts, context.SqlServerTrustMode, maxRows, cancellationToken);
+        }
+
+        if (IsPostgreSql(context.Provider))
+        {
+            return await _postgreSqlGateway.QueryResultSetAsync(context.ServerName, context.Port, context.AdminUsername, adminPassword, query, database, context.Timeouts, context.PostgreSqlSslMode, context.PostgreSqlPooling, maxRows, cancellationToken);
+        }
+
+        return await _mySqlGateway.QueryResultSetAsync(context.ServerName, context.Port, context.AdminUsername, adminPassword, query, database, context.Timeouts, context.MySqlSslMode, context.MySqlPooling, context.MySqlAllowPublicKeyRetrieval, maxRows, cancellationToken);
     }
 
     private async Task<IReadOnlyList<string>> LoadServerDatabaseNamesAsync(ResolvedServerContext context, string adminPassword, CancellationToken cancellationToken)
@@ -2506,6 +2681,89 @@ ORDER BY derived.username, derived.loginname;
         => IsSqlServer(provider)
             ? "SELECT CAST(1 AS int);"
             : "SELECT 1;";
+
+    private static int ResolveMaxRows(CommandOptions options)
+        => options.MaxRows is > 0 ? options.MaxRows.Value : QueryResultReader.DefaultMaxRows;
+
+    internal static string BuildDatabaseSizesQuery(string provider)
+        => SqlProviders.Normalize(provider) switch
+        {
+            SqlProviders.SqlServer => """
+SELECT DB_NAME(database_id) AS [database], CAST(SUM(size) * 8 AS bigint) AS [size_kb]
+FROM sys.master_files
+WHERE database_id > 4
+GROUP BY database_id
+ORDER BY DB_NAME(database_id);
+""",
+            SqlProviders.PostgreSql => """
+SELECT datname AS "database", pg_database_size(datname) / 1024 AS "size_kb"
+FROM pg_database
+WHERE datistemplate = false AND datallowconn = true
+ORDER BY datname;
+""",
+            _ => """
+SELECT table_schema AS `database`, ROUND(SUM(data_length + index_length) / 1024) AS `size_kb`
+FROM information_schema.tables
+WHERE table_schema NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')
+GROUP BY table_schema
+ORDER BY table_schema;
+"""
+        };
+
+    internal static string BuildShowTablesQuery(string provider, string databaseName)
+        => SqlProviders.Normalize(provider) switch
+        {
+            SqlProviders.SqlServer => """
+SELECT s.name + '.' + t.name AS [table], p.row_count AS [rows], CAST(p.used_page_count * 8 AS bigint) AS [size_kb]
+FROM sys.tables t
+INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+INNER JOIN (
+    SELECT object_id, SUM(row_count) AS row_count, SUM(used_page_count) AS used_page_count
+    FROM sys.dm_db_partition_stats
+    WHERE index_id IN (0, 1)
+    GROUP BY object_id
+) p ON p.object_id = t.object_id
+ORDER BY s.name, t.name;
+""",
+            SqlProviders.PostgreSql => """
+SELECT schemaname || '.' || relname AS "table", n_live_tup AS "rows", pg_total_relation_size(relid) / 1024 AS "size_kb"
+FROM pg_stat_user_tables
+ORDER BY schemaname, relname;
+""",
+            _ => $"""
+SELECT table_name AS `table`, table_rows AS `rows`, ROUND((data_length + index_length) / 1024) AS `size_kb`
+FROM information_schema.tables
+WHERE table_schema = {QuoteMySqlLiteral(databaseName)} AND table_type = 'BASE TABLE'
+ORDER BY table_name;
+"""
+        };
+
+    internal static string BuildShowConnectionsQuery(string provider)
+        => SqlProviders.Normalize(provider) switch
+        {
+            SqlProviders.SqlServer => """
+SELECT s.session_id AS [session_id], s.login_name AS [login], ISNULL(DB_NAME(s.database_id), '') AS [database],
+       ISNULL(s.host_name, '') AS [host], ISNULL(s.program_name, '') AS [program], s.status AS [status],
+       s.last_request_start_time AS [last_request]
+FROM sys.dm_exec_sessions s
+WHERE s.is_user_process = 1
+ORDER BY s.session_id;
+""",
+            SqlProviders.PostgreSql => """
+SELECT pid AS "session_id", usename AS "login", COALESCE(datname, '') AS "database",
+       COALESCE(host(client_addr), 'local') AS "host", COALESCE(application_name, '') AS "program",
+       COALESCE(state, '') AS "status", query_start AS "last_request"
+FROM pg_stat_activity
+WHERE backend_type = 'client backend'
+ORDER BY pid;
+""",
+            _ => """
+SELECT id AS `session_id`, user AS `login`, IFNULL(db, '') AS `database`, host AS `host`,
+       IFNULL(command, '') AS `program`, IFNULL(state, '') AS `status`, time AS `seconds_in_state`
+FROM information_schema.processlist
+ORDER BY id;
+"""
+        };
 
     private static string GetAdministrativeExecutionDatabase(ResolvedServerContext context, string databaseName)
         => SqlProviders.Normalize(context.Provider) == SqlProviders.MySql

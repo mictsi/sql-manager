@@ -37,9 +37,9 @@ public sealed class ConfigEncryptionTests
                                     ]
                                 }
                                 """,
-                                CancellationToken.None);
+                                TestContext.Current.CancellationToken);
 
-                        var config = await new ConfigStore().LoadAsync(filePath, CancellationToken.None);
+                        var config = await new ConfigStore().LoadAsync(filePath, TestContext.Current.CancellationToken);
 
                         var server = Assert.Single(config.Servers);
                         var database = Assert.Single(server.Databases);
@@ -96,14 +96,14 @@ public sealed class ConfigEncryptionTests
         try
         {
             var store = new ConfigStore();
-            await store.SaveAsync(filePath, CreatePlaintextConfig(), CancellationToken.None);
+            await store.SaveAsync(filePath, CreatePlaintextConfig(), TestContext.Current.CancellationToken);
 
             var service = CreateService();
-            var enableResult = await service.ConfigurePasswordEncryptionAsync(filePath, true, "ComplexPass!123", CancellationToken.None);
+            var enableResult = await service.ConfigurePasswordEncryptionAsync(filePath, true, "ComplexPass!123", TestContext.Current.CancellationToken);
 
             Assert.True(enableResult.Succeeded);
 
-            var fileContent = await File.ReadAllTextAsync(filePath, CancellationToken.None);
+            var fileContent = await File.ReadAllTextAsync(filePath, TestContext.Current.CancellationToken);
             Assert.Contains("\"encryptedPayload\"", fileContent, StringComparison.Ordinal);
             Assert.DoesNotContain("sql01.contoso.local", fileContent, StringComparison.Ordinal);
             Assert.DoesNotContain("LabDB", fileContent, StringComparison.Ordinal);
@@ -111,19 +111,19 @@ public sealed class ConfigEncryptionTests
             Assert.DoesNotContain("ServerAdminSecret123!", fileContent, StringComparison.Ordinal);
             Assert.DoesNotContain("reader-password", fileContent, StringComparison.Ordinal);
 
-            var stored = await store.LoadAsync(filePath, CancellationToken.None);
+            var stored = await store.LoadAsync(filePath, TestContext.Current.CancellationToken);
             Assert.True(stored.EncryptPasswords);
             Assert.False(string.IsNullOrWhiteSpace(stored.EncryptionKey));
             Assert.False(string.IsNullOrWhiteSpace(stored.EncryptedPayload));
             Assert.Empty(stored.Servers);
 
-            var lockedSummary = await service.LoadConfigSummaryAsync(filePath, CancellationToken.None);
+            var lockedSummary = await service.LoadConfigSummaryAsync(filePath, TestContext.Current.CancellationToken);
             Assert.True(lockedSummary.Succeeded);
             Assert.NotNull(lockedSummary.Value);
             Assert.True(lockedSummary.Value!.EncryptPasswords);
             Assert.Empty(lockedSummary.Value.Servers);
 
-            var unlockedSummary = await service.LoadConfigSummaryAsync(filePath, "ComplexPass!123", CancellationToken.None);
+            var unlockedSummary = await service.LoadConfigSummaryAsync(filePath, "ComplexPass!123", TestContext.Current.CancellationToken);
             Assert.True(unlockedSummary.Succeeded);
             var unlockedServer = Assert.Single(unlockedSummary.Value!.Servers);
             Assert.Equal("ServerAdminSecret123!", unlockedServer.AdminPassword);
@@ -152,20 +152,20 @@ public sealed class ConfigEncryptionTests
         try
         {
             var store = new ConfigStore();
-            await store.SaveAsync(filePath, CreatePlaintextConfig(), CancellationToken.None);
+            await store.SaveAsync(filePath, CreatePlaintextConfig(), TestContext.Current.CancellationToken);
 
             var service = CreateService();
-            await service.ConfigurePasswordEncryptionAsync(filePath, true, "ComplexPass!123", CancellationToken.None);
+            await service.ConfigurePasswordEncryptionAsync(filePath, true, "ComplexPass!123", TestContext.Current.CancellationToken);
 
-            var disableResult = await service.ConfigurePasswordEncryptionAsync(filePath, false, "ComplexPass!123", CancellationToken.None);
+            var disableResult = await service.ConfigurePasswordEncryptionAsync(filePath, false, "ComplexPass!123", TestContext.Current.CancellationToken);
             Assert.True(disableResult.Succeeded);
 
-            var fileContent = await File.ReadAllTextAsync(filePath, CancellationToken.None);
+            var fileContent = await File.ReadAllTextAsync(filePath, TestContext.Current.CancellationToken);
             Assert.DoesNotContain("\"encryptedPayload\"", fileContent, StringComparison.Ordinal);
             Assert.Contains("sql01.contoso.local", fileContent, StringComparison.Ordinal);
             Assert.Contains("LabDB", fileContent, StringComparison.Ordinal);
 
-            var stored = await store.LoadAsync(filePath, CancellationToken.None);
+            var stored = await store.LoadAsync(filePath, TestContext.Current.CancellationToken);
             Assert.False(stored.EncryptPasswords);
             Assert.Equal(string.Empty, stored.EncryptionKey);
             Assert.Equal(string.Empty, stored.EncryptedPayload);
@@ -236,20 +236,20 @@ public sealed class ConfigEncryptionTests
                                     ]
                                 }
                                 """,
-                                CancellationToken.None);
+                                TestContext.Current.CancellationToken);
 
                         var service = CreateService();
-                        var migrateResult = await service.ConfigurePasswordEncryptionAsync(filePath, true, encryptionPassword, CancellationToken.None);
+                        var migrateResult = await service.ConfigurePasswordEncryptionAsync(filePath, true, encryptionPassword, TestContext.Current.CancellationToken);
 
                         Assert.True(migrateResult.Succeeded);
 
-                        var fileContent = await File.ReadAllTextAsync(filePath, CancellationToken.None);
+                        var fileContent = await File.ReadAllTextAsync(filePath, TestContext.Current.CancellationToken);
                         Assert.Contains("\"encryptedPayload\"", fileContent, StringComparison.Ordinal);
                         Assert.DoesNotContain("sql01.contoso.local", fileContent, StringComparison.Ordinal);
                         Assert.DoesNotContain("LabDB", fileContent, StringComparison.Ordinal);
                         Assert.DoesNotContain("lab_reader", fileContent, StringComparison.Ordinal);
 
-                        var unlockedSummary = await service.LoadConfigSummaryAsync(filePath, encryptionPassword, CancellationToken.None);
+                        var unlockedSummary = await service.LoadConfigSummaryAsync(filePath, encryptionPassword, TestContext.Current.CancellationToken);
                         Assert.True(unlockedSummary.Succeeded);
                         Assert.Equal("sql01.contoso.local", Assert.Single(unlockedSummary.Value!.Servers).ServerName);
                 }
@@ -270,7 +270,7 @@ public sealed class ConfigEncryptionTests
         try
         {
             var store = new ConfigStore();
-            await store.SaveAsync(filePath, CreatePlaintextConfig(), CancellationToken.None);
+            await store.SaveAsync(filePath, CreatePlaintextConfig(), TestContext.Current.CancellationToken);
 
             var service = CreateService();
             var updateResult = await service.UpdateServerAsync(
@@ -292,11 +292,11 @@ public sealed class ConfigEncryptionTests
                 15,
                 30,
                 null,
-                CancellationToken.None);
+                TestContext.Current.CancellationToken);
 
             Assert.True(updateResult.Succeeded);
 
-            var stored = await store.LoadAsync(filePath, CancellationToken.None);
+            var stored = await store.LoadAsync(filePath, TestContext.Current.CancellationToken);
             Assert.Equal("1", stored.SelectedServerName);
 
             var server = Assert.Single(stored.Servers);
@@ -328,6 +328,85 @@ public sealed class ConfigEncryptionTests
     }
 
     [Fact]
+    public async Task UpdateServerAsync_FollowsTheRenameWhenTheDisplayNameOnlyMirroredTheHost()
+    {
+        var filePath = Path.Combine(Path.GetTempPath(), $"sql-manager-mirrored-display-{Guid.NewGuid():N}.json");
+
+        try
+        {
+            var config = CreatePlaintextConfig();
+            config.Servers[0].DisplayName = config.Servers[0].ServerName;
+
+            var store = new ConfigStore();
+            await store.SaveAsync(filePath, config, TestContext.Current.CancellationToken);
+
+            var updateResult = await UpdateServerNameOnlyAsync(filePath, "sql02.contoso.local");
+            Assert.True(updateResult.Succeeded);
+
+            var stored = await store.LoadAsync(filePath, TestContext.Current.CancellationToken);
+            var server = Assert.Single(stored.Servers);
+            Assert.Equal("sql02.contoso.local", server.ServerName);
+            Assert.Equal("sql02.contoso.local", server.DisplayName);
+        }
+        finally
+        {
+            if (File.Exists(filePath))
+            {
+                File.Delete(filePath);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task UpdateServerAsync_KeepsACustomDisplayNameAcrossARename()
+    {
+        var filePath = Path.Combine(Path.GetTempPath(), $"sql-manager-custom-display-{Guid.NewGuid():N}.json");
+
+        try
+        {
+            var store = new ConfigStore();
+            await store.SaveAsync(filePath, CreatePlaintextConfig(), TestContext.Current.CancellationToken);
+
+            var updateResult = await UpdateServerNameOnlyAsync(filePath, "sql02.contoso.local");
+            Assert.True(updateResult.Succeeded);
+
+            var stored = await store.LoadAsync(filePath, TestContext.Current.CancellationToken);
+            var server = Assert.Single(stored.Servers);
+            Assert.Equal("sql02.contoso.local", server.ServerName);
+            Assert.Equal("Primary SQL", server.DisplayName);
+        }
+        finally
+        {
+            if (File.Exists(filePath))
+            {
+                File.Delete(filePath);
+            }
+        }
+    }
+
+    private static Task<OperationResult> UpdateServerNameOnlyAsync(string filePath, string newServerName)
+        => CreateService().UpdateServerAsync(
+            filePath,
+            "1",
+            string.Empty,
+            newServerName,
+            SqlProviders.SqlServer,
+            null,
+            "master",
+            "sa",
+            "ServerAdminSecret123!",
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            TestContext.Current.CancellationToken);
+
+    [Fact]
     public async Task AddServerAsync_AllowsSameHostWhenAllocatingANewConnectionId()
     {
         var filePath = Path.Combine(Path.GetTempPath(), $"sql-manager-duplicate-add-{Guid.NewGuid():N}.json");
@@ -335,7 +414,7 @@ public sealed class ConfigEncryptionTests
         try
         {
             var store = new ConfigStore();
-            await store.SaveAsync(filePath, CreatePlaintextConfig(), CancellationToken.None);
+            await store.SaveAsync(filePath, CreatePlaintextConfig(), TestContext.Current.CancellationToken);
 
             var service = CreateService();
             var addResult = await service.AddServerAsync(new CommandOptions
@@ -349,11 +428,11 @@ public sealed class ConfigEncryptionTests
                 AdminDatabase = "postgres",
                 AdminUsername = "postgres",
                 AdminPassword = "PostgresAdminSecret123!"
-            }, CancellationToken.None);
+            }, TestContext.Current.CancellationToken);
 
             Assert.True(addResult.Succeeded);
 
-            var stored = await store.LoadAsync(filePath, CancellationToken.None);
+            var stored = await store.LoadAsync(filePath, TestContext.Current.CancellationToken);
             Assert.Equal(2, stored.Servers.Count);
             Assert.Contains(stored.Servers, server => server.ServerIdentifier == "1" && server.Provider == SqlProviders.SqlServer);
             Assert.Contains(stored.Servers, server => server.ServerIdentifier == "2" && server.Provider == SqlProviders.PostgreSql);
@@ -401,7 +480,7 @@ public sealed class ConfigEncryptionTests
                         AdminPassword = "PgSecret123!"
                     }
                 ]
-            }, CancellationToken.None);
+            }, TestContext.Current.CancellationToken);
 
             var service = CreateService();
             var context = await InvokeResolveServerContextAsync(service, new CommandOptions
@@ -435,7 +514,7 @@ public sealed class ConfigEncryptionTests
         try
         {
             var store = new ConfigStore();
-            await store.SaveAsync(filePath, CreatePlaintextConfig(), CancellationToken.None);
+            await store.SaveAsync(filePath, CreatePlaintextConfig(), TestContext.Current.CancellationToken);
 
             var service = CreateService();
             var addResult = await service.AddServerAsync(new CommandOptions
@@ -449,11 +528,11 @@ public sealed class ConfigEncryptionTests
                 AdminDatabase = "master",
                 AdminUsername = "readonly_admin",
                 AdminPassword = "AnotherSecret123!"
-            }, CancellationToken.None);
+            }, TestContext.Current.CancellationToken);
 
             Assert.True(addResult.Succeeded);
 
-            var stored = await store.LoadAsync(filePath, CancellationToken.None);
+            var stored = await store.LoadAsync(filePath, TestContext.Current.CancellationToken);
             Assert.Equal(2, stored.Servers.Count);
             Assert.Contains(stored.Servers, server => server.ServerIdentifier == "1");
             Assert.Contains(stored.Servers, server => server.ServerIdentifier == "2" && server.ServerName == "sql01.contoso.local");
@@ -475,7 +554,7 @@ public sealed class ConfigEncryptionTests
         try
         {
             var store = new ConfigStore();
-            await store.SaveAsync(filePath, CreatePlaintextConfig(), CancellationToken.None);
+            await store.SaveAsync(filePath, CreatePlaintextConfig(), TestContext.Current.CancellationToken);
 
             var service = CreateService();
             var addResult = await service.AddServerAsync(new CommandOptions
@@ -490,11 +569,11 @@ public sealed class ConfigEncryptionTests
                 AdminDatabase = "master",
                 AdminUsername = "sa",
                 AdminPassword = "AnotherSecret123!"
-            }, CancellationToken.None);
+            }, TestContext.Current.CancellationToken);
 
             Assert.True(addResult.Succeeded);
 
-            var stored = await store.LoadAsync(filePath, CancellationToken.None);
+            var stored = await store.LoadAsync(filePath, TestContext.Current.CancellationToken);
             Assert.Contains(stored.Servers, server => server.ServerName == "sql02.contoso.local" && server.ServerIdentifier == "2");
         }
         finally
@@ -553,14 +632,14 @@ public sealed class ConfigEncryptionTests
                                     ]
                                 }
                                 """,
-                                CancellationToken.None);
+                                TestContext.Current.CancellationToken);
 
                         var service = CreateService();
-                        var migrateResult = await service.MigrateEncryptedConfigFormatAsync(filePath, encryptionPassword, CancellationToken.None);
+                        var migrateResult = await service.MigrateEncryptedConfigFormatAsync(filePath, encryptionPassword, TestContext.Current.CancellationToken);
 
                         Assert.True(migrateResult.Succeeded);
 
-                        var fileContent = await File.ReadAllTextAsync(filePath, CancellationToken.None);
+                        var fileContent = await File.ReadAllTextAsync(filePath, TestContext.Current.CancellationToken);
                         Assert.Contains("\"encryptedPayload\"", fileContent, StringComparison.Ordinal);
                         Assert.DoesNotContain("sql01.contoso.local", fileContent, StringComparison.Ordinal);
                         Assert.DoesNotContain("LabDB", fileContent, StringComparison.Ordinal);
@@ -668,14 +747,14 @@ public sealed class ConfigEncryptionTests
                         ]
                     }
                 ]
-            }, CancellationToken.None);
+            }, TestContext.Current.CancellationToken);
 
             var service = CreateService();
-            var restoreResult = await service.RestoreTrashItemAsync(filePath, "trash-db-1", null, CancellationToken.None);
+            var restoreResult = await service.RestoreTrashItemAsync(filePath, "trash-db-1", null, TestContext.Current.CancellationToken);
 
             Assert.True(restoreResult.Succeeded);
 
-            var stored = await store.LoadAsync(filePath, CancellationToken.None);
+            var stored = await store.LoadAsync(filePath, TestContext.Current.CancellationToken);
             var server = Assert.Single(stored.Servers);
             var database = Assert.Single(server.Databases);
             var user = Assert.Single(database.Users);
@@ -706,7 +785,7 @@ public sealed class ConfigEncryptionTests
             config.Servers[0].Databases[0].Users[0].Password = string.Empty;
 
             var store = new ConfigStore();
-            await store.SaveAsync(filePath, config, CancellationToken.None);
+            await store.SaveAsync(filePath, config, TestContext.Current.CancellationToken);
 
             var service = CreateService();
             var result = await service.TestUserLoginAsync(new CommandOptions
@@ -716,7 +795,7 @@ public sealed class ConfigEncryptionTests
                 ServerName = "sql01.contoso.local",
                 DatabaseName = "LabDB",
                 UserName = "lab_reader"
-            }, CancellationToken.None);
+            }, TestContext.Current.CancellationToken);
 
             Assert.False(result.Succeeded);
             Assert.Equal(2, result.ExitCode);
@@ -739,7 +818,7 @@ public sealed class ConfigEncryptionTests
         var method = typeof(SqlManagerService).GetMethod("ResolveServerContextAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
         Assert.NotNull(method);
 
-        var task = (Task<ResolvedServerContext>)method!.Invoke(service, [options, true, CancellationToken.None, true])!;
+        var task = (Task<ResolvedServerContext>)method!.Invoke(service, [options, true, TestContext.Current.CancellationToken, true])!;
         return await task;
     }
 

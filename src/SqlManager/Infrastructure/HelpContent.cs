@@ -10,9 +10,19 @@ internal static class HelpContent
         "sql-manager view-config --config-path <path>",
         "sql-manager init-config --config-path <path> --server-name <server> --provider sqlserver|postgresql|mysql --admin-username <user> [--admin-password <password>] [--port <port>] [--admin-database <database>]",
         "sql-manager add-server --server-name <server> --provider sqlserver|postgresql|mysql --admin-username <user> [--admin-password <password>] [--port <port>] [--admin-database <database>]",
+        "sql-manager edit-server --server-identifier <id> --server-name <server> --admin-username <user> [--admin-password <password>] [--port <port>] [--admin-database <database>]",
+        "sql-manager remove-server --server-identifier <id>",
         "sql-manager select-server --server-name <server>",
         "sql-manager sync-server --server-name <server> --admin-username <user> --admin-password <password>",
+        "sql-manager test-connection --server-identifier <id> --admin-password <password>",
+        "sql-manager set-theme --theme-name <theme>",
+        "sql-manager show-trash",
+        "sql-manager restore-trash --trash-id <id>",
         "sql-manager show-databases --admin-password <password>",
+        "sql-manager show-database-sizes --admin-password <password> [--max-rows <count>]",
+        "sql-manager show-tables --database-name <database> --admin-password <password> [--max-rows <count>]",
+        "sql-manager show-connections --admin-password <password> [--max-rows <count>]",
+        "sql-manager run-query --query \"<sql>\" | --query-file <path> [--database-name <database>] --admin-password <password> [--max-rows <count>]",
         "sql-manager create-database --database-name <database> --admin-password <password>",
         "sql-manager remove-database --database-name <database> --admin-password <password>",
         "sql-manager create-user --database-name <database> --user-name <user> --roles db_owner --admin-password <password> [--new-user-password <password>]",
@@ -21,6 +31,7 @@ internal static class HelpContent
         "sql-manager show-users --database-name <database> --admin-password <password>",
         "sql-manager test-user-login --database-name <database> --user-name <user> [--user-password <password>]",
         "sql-manager remove-user --user-name <user> --database-name <database> [--database-name <database>] [--remove-server-login] --removal-scope Database|Server|Both --admin-password <password>",
+        "sql-manager set-user-access --user-name <user> --access <database>=<roles> [--access <database>=] --admin-password <password> [--new-user-password <password>]",
         "sql-manager update-password --user-name <user> --admin-password <password> [--new-user-password <password>]",
         "sql-manager enable-config-encryption --config-path <path> [--encryption-password <password>]",
         "sql-manager disable-config-encryption --config-path <path> [--encryption-password <password>]",
@@ -32,7 +43,9 @@ internal static class HelpContent
     [
         "PowerShell-style compatibility is also supported: --action CreateUser or -Action CreateUser.",
         "Roles vary by provider: SQL Server supports db_owner, db_datareader, db_datawriter; PostgreSQL and MySQL/MariaDB support db_owner only.",
-        "Encrypted configs can be unlocked for CLI operations with --encryption-password <password>."
+        "Encrypted configs can be unlocked for CLI operations with --encryption-password <password>.",
+        "Add --json for a single machine-readable result document, or --quiet to print only failures and data.",
+        "set-user-access takes repeatable --access database=role,role pairs; an empty role list removes the user from that database."
     ];
 
     public static IReadOnlyList<string> GetCommandLines() => CommandLines;
@@ -68,6 +81,7 @@ internal static class HelpContent
             "Menus",
             "- File: save the current config with Ctrl+S or exit with Ctrl+Q.",
             "- Configuration: view config, initialize config, toggle password encryption, inspect trash, and refresh.",
+            "- Server Insights: database sizes, table listings, active sessions, and the query console.",
             "- Help: open version details, this overview, or the full command reference.",
             "- About: review app metadata and copy the repository URL.",
             "",

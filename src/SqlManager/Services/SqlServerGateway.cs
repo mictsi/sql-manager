@@ -2,9 +2,9 @@ using Microsoft.Data.SqlClient;
 
 namespace SqlManager;
 
-internal sealed class SqlServerGateway
+internal class SqlServerGateway
 {
-    public async Task ExecuteNonQueryAsync(string server, int? port, string username, string password, string query, string database, SqlTimeoutConfig timeouts, string trustMode, CancellationToken cancellationToken)
+    public virtual async Task ExecuteNonQueryAsync(string server, int? port, string username, string password, string query, string database, SqlTimeoutConfig timeouts, string trustMode, CancellationToken cancellationToken)
     {
         await ExecuteWithCommandAsync(
             server,
@@ -23,7 +23,7 @@ internal sealed class SqlServerGateway
             cancellationToken);
     }
 
-    public async Task<int> ExecuteScalarIntAsync(string server, int? port, string username, string password, string query, string database, SqlTimeoutConfig timeouts, string trustMode, CancellationToken cancellationToken)
+    public virtual async Task<int> ExecuteScalarIntAsync(string server, int? port, string username, string password, string query, string database, SqlTimeoutConfig timeouts, string trustMode, CancellationToken cancellationToken)
     {
         var result = await ExecuteWithCommandAsync(
             server,
@@ -39,7 +39,7 @@ internal sealed class SqlServerGateway
         return Convert.ToInt32(result);
     }
 
-    public async Task<IReadOnlyList<string>> QueryNamesAsync(string server, int? port, string username, string password, string query, string database, SqlTimeoutConfig timeouts, string trustMode, CancellationToken cancellationToken)
+    public virtual async Task<IReadOnlyList<string>> QueryNamesAsync(string server, int? port, string username, string password, string query, string database, SqlTimeoutConfig timeouts, string trustMode, CancellationToken cancellationToken)
     {
         var results = new List<string>();
         await ExecuteWithCommandAsync(
@@ -66,7 +66,7 @@ internal sealed class SqlServerGateway
         return results;
     }
 
-    public async Task<IReadOnlyList<DatabaseUserRow>> QueryDatabaseUsersAsync(string server, int? port, string username, string password, string database, SqlTimeoutConfig timeouts, string trustMode, CancellationToken cancellationToken)
+    public virtual async Task<IReadOnlyList<DatabaseUserRow>> QueryDatabaseUsersAsync(string server, int? port, string username, string password, string database, SqlTimeoutConfig timeouts, string trustMode, CancellationToken cancellationToken)
     {
         const string query = """
 SELECT
@@ -116,6 +116,29 @@ ORDER BY dp.name;
             cancellationToken);
 
         return rows;
+    }
+
+    public virtual async Task<QueryResultSet> QueryResultSetAsync(string server, int? port, string username, string password, string query, string database, SqlTimeoutConfig timeouts, string trustMode, int maxRows, CancellationToken cancellationToken)
+    {
+        QueryResultSet? resultSet = null;
+        await ExecuteWithCommandAsync(
+            server,
+            port,
+            username,
+            password,
+            query,
+            database,
+            timeouts,
+            trustMode,
+            async command =>
+            {
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                resultSet = await QueryResultReader.ReadAsync(reader, maxRows, cancellationToken);
+                return 0;
+            },
+            cancellationToken);
+
+        return resultSet ?? new QueryResultSet([], [], 0, false);
     }
 
     private static async Task<T> ExecuteWithCommandAsync<T>(

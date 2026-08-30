@@ -1,3 +1,6 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Spectre.Console;
 
 namespace SqlManager;
@@ -22,6 +25,18 @@ internal sealed class TerminalUi
 {
     private const string BackChoice = "<Back>";
     private const string CancelChoice = "<Cancel>";
+
+    private static readonly JsonSerializerOptions JsonOutputOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+
+        // Terminal output is never interpolated into HTML, so the strict escaping only makes
+        // ordinary punctuation such as apostrophes unreadable in messages.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
     private readonly IAnsiConsole _console;
 
     public TerminalUi(IAnsiConsole console)
@@ -56,6 +71,75 @@ internal sealed class TerminalUi
         {
             WriteInfo(detail);
         }
+    }
+
+    /// <summary>
+    /// Emits the whole command outcome as a single JSON document so the CLI can be scripted.
+    /// Written straight to stdout to keep Spectre markup and line wrapping out of the payload.
+    /// </summary>
+    public void RenderJson(OperationResult result, object? data = null)
+    {
+        var payload = new CommandJsonResult
+        {
+            Success = result.Succeeded,
+            ExitCode = result.ExitCode,
+            Message = result.Message,
+            Details = result.Details,
+            Data = data
+        };
+
+        WritePlainLine(JsonSerializer.Serialize(payload, JsonOutputOptions));
+    }
+
+    public void RenderQueryResult(QueryResultSet resultSet)
+    {
+        if (resultSet.Columns.Count == 0 || resultSet.Rows.Count == 0)
+        {
+            return;
+        }
+
+        var table = new Table().Border(TableBorder.Rounded);
+        foreach (var column in resultSet.Columns)
+        {
+            table.AddColumn(Markup.Escape(column));
+        }
+
+        foreach (var row in resultSet.Rows)
+        {
+            table.AddRow(row.Select(value => Markup.Escape(value ?? string.Empty)).ToArray());
+        }
+
+        _console.Write(table);
+    }
+
+    public void RenderTrash(IReadOnlyList<TrashEntry> entries)
+    {
+        if (entries.Count == 0)
+        {
+            return;
+        }
+
+        var table = new Table()
+            .Border(TableBorder.Rounded)
+            .AddColumn("Trash Id")
+            .AddColumn("Type")
+            .AddColumn("Name")
+            .AddColumn("Server")
+            .AddColumn("Database")
+            .AddColumn("Deleted (UTC)");
+
+        foreach (var entry in entries)
+        {
+            table.AddRow(
+                Markup.Escape(entry.TrashId),
+                Markup.Escape(entry.EntryType),
+                Markup.Escape(entry.DisplayName),
+                Markup.Escape(entry.ParentServerName),
+                Markup.Escape(string.IsNullOrWhiteSpace(entry.ParentDatabaseName) ? "-" : entry.ParentDatabaseName),
+                Markup.Escape(entry.DeletedAtUtc));
+        }
+
+        _console.Write(table);
     }
 
     public void RenderUsers(IReadOnlyList<DatabaseUserRow> rows)
@@ -353,6 +437,15 @@ internal sealed class TerminalUi
     private static void WritePlainLine(string text)
     {
         Console.WriteLine(text);
+    }
+
+    private sealed class CommandJsonResult
+    {
+        public bool Success { get; init; }
+        public int ExitCode { get; init; }
+        public string Message { get; init; } = string.Empty;
+        public IReadOnlyList<string> Details { get; init; } = Array.Empty<string>();
+        public object? Data { get; init; }
     }
 
     private static bool IsBackCommand(string value)

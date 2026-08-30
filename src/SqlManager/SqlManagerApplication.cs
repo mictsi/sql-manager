@@ -18,6 +18,12 @@ internal sealed class SqlManagerApplication
         var parseResult = CommandLineParser.Parse(args, defaultConfigPath);
         if (!parseResult.Succeeded || parseResult.Value is null)
         {
+            if (RequestedJsonOutput(args))
+            {
+                _ui.RenderJson(parseResult);
+                return parseResult.ExitCode;
+            }
+
             _ui.RenderResult(parseResult);
             _ui.WriteHelp(defaultConfigPath);
             return parseResult.ExitCode;
@@ -135,6 +141,12 @@ internal sealed class SqlManagerApplication
             case CommandKind.ViewConfig:
             {
                 var summary = await _service.LoadConfigSummaryAsync(options.ConfigPath, options.EncryptionPassword, cancellationToken);
+                if (options.OutputFormat == OutputFormat.Json)
+                {
+                    _ui.RenderJson(summary, summary.Value is null ? null : BuildConfigPayload(summary.Value, options.ConfigPath));
+                    return summary.ExitCode;
+                }
+
                 if (summary.Succeeded && summary.Value is not null)
                 {
                     _ui.RenderConfigSummary(summary.Value, options.ConfigPath);
@@ -146,70 +158,241 @@ internal sealed class SqlManagerApplication
 
                 return summary.ExitCode;
             }
+            case CommandKind.ShowTrash:
+            {
+                var summary = await _service.LoadConfigSummaryAsync(options.ConfigPath, options.EncryptionPassword, cancellationToken);
+                if (!summary.Succeeded || summary.Value is null)
+                {
+                    return RenderResult(summary, options);
+                }
+
+                var trash = (IReadOnlyList<TrashEntry>)summary.Value.Trash;
+                var trashResult = OperationResult<IReadOnlyList<TrashEntry>>.Success(
+                    trash,
+                    trash.Count == 0
+                        ? "The trash bin is empty."
+                        : $"The trash bin holds {trash.Count} recoverable entry(ies).");
+
+                return RenderValueResult(
+                    trashResult,
+                    options,
+                    entries => new { trash = entries.Select(BuildTrashPayload).ToList() },
+                    _ui.RenderTrash);
+            }
+            case CommandKind.RestoreTrash:
+                return RenderResult(
+                    await _service.RestoreTrashItemAsync(options.ConfigPath, RequireTrashId(options), options.EncryptionPassword, cancellationToken),
+                    options);
+            case CommandKind.SetTheme:
+                return RenderResult(
+                    await _service.UpdateThemePreferenceAsync(options.ConfigPath, options.EncryptionPassword, RequireThemeName(options), cancellationToken),
+                    options);
             case CommandKind.InitConfig:
-                return await RenderSimpleResultAsync(_service.InitializeConfigAsync(options, cancellationToken));
+                return RenderResult(await _service.InitializeConfigAsync(options, cancellationToken), options);
             case CommandKind.AddServer:
-                return await RenderSimpleResultAsync(_service.AddServerAsync(options, cancellationToken));
+                return RenderResult(await _service.AddServerAsync(options, cancellationToken), options);
+            case CommandKind.EditServer:
+                return RenderResult(await UpdateServerFromOptionsAsync(options, cancellationToken), options);
+            case CommandKind.RemoveServer:
+                return RenderResult(await _service.RemoveServerAsync(options, cancellationToken), options);
             case CommandKind.SelectServer:
-                return await RenderSimpleResultAsync(_service.SelectServerAsync(options, cancellationToken));
+                return RenderResult(await _service.SelectServerAsync(options, cancellationToken), options);
             case CommandKind.SyncServer:
-                return await RenderSimpleResultAsync(_service.SyncServerAsync(options, cancellationToken));
+                return RenderResult(await _service.SyncServerAsync(options, cancellationToken), options);
+            case CommandKind.TestConnection:
+                return RenderResult(await _service.TestServerConnectionAsync(options, cancellationToken), options);
             case CommandKind.ShowDatabases:
-            {
-                var result = await _service.ShowDatabasesAsync(options, cancellationToken);
-                _ui.RenderResult(result);
-                if (result.Succeeded && result.Value is not null)
-                {
-                    _ui.RenderDatabases(result.Value);
-                }
-
-                return result.ExitCode;
-            }
+                return RenderValueResult(
+                    await _service.ShowDatabasesAsync(options, cancellationToken),
+                    options,
+                    databases => new { databases },
+                    _ui.RenderDatabases);
+            case CommandKind.ShowDatabaseSizes:
+                return RenderValueResult(
+                    await _service.ShowDatabaseSizesAsync(options, cancellationToken),
+                    options,
+                    BuildQueryPayload,
+                    _ui.RenderQueryResult);
+            case CommandKind.ShowTables:
+                return RenderValueResult(
+                    await _service.ShowTablesAsync(options, cancellationToken),
+                    options,
+                    BuildQueryPayload,
+                    _ui.RenderQueryResult);
+            case CommandKind.ShowConnections:
+                return RenderValueResult(
+                    await _service.ShowConnectionsAsync(options, cancellationToken),
+                    options,
+                    BuildQueryPayload,
+                    _ui.RenderQueryResult);
+            case CommandKind.RunQuery:
+                return RenderValueResult(
+                    await _service.RunQueryAsync(options, cancellationToken),
+                    options,
+                    BuildQueryPayload,
+                    _ui.RenderQueryResult);
             case CommandKind.CreateDatabase:
-                return await RenderSimpleResultAsync(_service.CreateDatabaseAsync(options, cancellationToken));
+                return RenderResult(await _service.CreateDatabaseAsync(options, cancellationToken), options);
             case CommandKind.RemoveDatabase:
-                return await RenderSimpleResultAsync(_service.RemoveDatabaseAsync(options, cancellationToken));
+                return RenderResult(await _service.RemoveDatabaseAsync(options, cancellationToken), options);
             case CommandKind.CreateUser:
-                return await RenderSimpleResultAsync(_service.CreateUserAsync(options, cancellationToken));
+                return RenderResult(await _service.CreateUserAsync(options, cancellationToken), options);
+            case CommandKind.SetUserAccess:
+                return RenderResult(await _service.SetUserAccessAsync(options, cancellationToken), options);
             case CommandKind.AddRole:
-                return await RenderSimpleResultAsync(_service.AddRoleAsync(options, cancellationToken));
+                return RenderResult(await _service.AddRoleAsync(options, cancellationToken), options);
             case CommandKind.RemoveRole:
-                return await RenderSimpleResultAsync(_service.RemoveRoleAsync(options, cancellationToken));
+                return RenderResult(await _service.RemoveRoleAsync(options, cancellationToken), options);
             case CommandKind.ShowUsers:
-            {
-                var result = await _service.ShowUsersAsync(options, cancellationToken);
-                _ui.RenderResult(result);
-                if (result.Succeeded && result.Value is not null)
-                {
-                    _ui.RenderUsers(result.Value);
-                }
-
-                return result.ExitCode;
-            }
+                return RenderValueResult(
+                    await _service.ShowUsersAsync(options, cancellationToken),
+                    options,
+                    rows => new { users = rows.Select(row => new { row.UserName, row.LoginName, row.Roles }).ToList() },
+                    _ui.RenderUsers);
             case CommandKind.TestUserLogin:
-                return await RenderSimpleResultAsync(_service.TestUserLoginAsync(options, cancellationToken));
+                return RenderResult(await _service.TestUserLoginAsync(options, cancellationToken), options);
             case CommandKind.RemoveUser:
-                return await RenderSimpleResultAsync(_service.RemoveUserAsync(options, cancellationToken));
+                return RenderResult(await _service.RemoveUserAsync(options, cancellationToken), options);
             case CommandKind.UpdatePassword:
-                return await RenderSimpleResultAsync(_service.UpdatePasswordAsync(options, cancellationToken));
+                return RenderResult(await _service.UpdatePasswordAsync(options, cancellationToken), options);
             case CommandKind.EnableConfigEncryption:
-                return await RenderSimpleResultAsync(_service.ConfigurePasswordEncryptionAsync(options.ConfigPath, true, RequireEncryptionPassword(options), cancellationToken));
+                return RenderResult(await _service.ConfigurePasswordEncryptionAsync(options.ConfigPath, true, RequireEncryptionPassword(options), cancellationToken), options);
             case CommandKind.DisableConfigEncryption:
-                return await RenderSimpleResultAsync(_service.ConfigurePasswordEncryptionAsync(options.ConfigPath, false, RequireEncryptionPassword(options), cancellationToken));
+                return RenderResult(await _service.ConfigurePasswordEncryptionAsync(options.ConfigPath, false, RequireEncryptionPassword(options), cancellationToken), options);
             case CommandKind.MigrateConfigEncryptionFormat:
-                return await RenderSimpleResultAsync(_service.MigrateEncryptedConfigFormatAsync(options.ConfigPath, RequireEncryptionPassword(options), cancellationToken));
+                return RenderResult(await _service.MigrateEncryptedConfigFormatAsync(options.ConfigPath, RequireEncryptionPassword(options), cancellationToken), options);
             default:
                 _ui.WriteError("Unsupported command.");
                 return 2;
         }
     }
 
-    private async Task<int> RenderSimpleResultAsync(Task<OperationResult> operation)
+    private Task<OperationResult> UpdateServerFromOptionsAsync(CommandOptions options, CancellationToken cancellationToken)
+        => _service.UpdateServerAsync(
+            options.ConfigPath,
+            options.ServerIdentifier ?? options.ServerName ?? string.Empty,
+            options.DisplayName ?? string.Empty,
+            options.ServerName ?? string.Empty,
+            options.Provider,
+            options.Port,
+            options.AdminDatabase,
+            options.AdminUsername ?? string.Empty,
+            options.AdminPassword,
+            options.PostgreSqlSslMode,
+            options.PostgreSqlPooling,
+            options.MySqlSslMode,
+            options.MySqlPooling,
+            options.MySqlAllowPublicKeyRetrieval,
+            options.SqlServerTrustMode,
+            options.ConnectionTimeoutSeconds,
+            options.CommandTimeoutSeconds,
+            options.EncryptionPassword,
+            cancellationToken);
+
+    /// <summary>
+    /// Text mode prints the message unless <c>--quiet</c> asked for silence; failures always
+    /// report. JSON mode always emits exactly one document so callers can parse unconditionally.
+    /// </summary>
+    private int RenderResult(OperationResult result, CommandOptions options)
     {
-        var result = await operation;
-        _ui.RenderResult(result);
+        if (options.OutputFormat == OutputFormat.Json)
+        {
+            _ui.RenderJson(result);
+            return result.ExitCode;
+        }
+
+        if (!options.Quiet || !result.Succeeded)
+        {
+            _ui.RenderResult(result);
+        }
+
         return result.ExitCode;
     }
+
+    private int RenderValueResult<T>(OperationResult<T> result, CommandOptions options, Func<T, object> buildPayload, Action<T> renderText)
+    {
+        if (options.OutputFormat == OutputFormat.Json)
+        {
+            _ui.RenderJson(result, result.Value is null ? null : buildPayload(result.Value));
+            return result.ExitCode;
+        }
+
+        if (!options.Quiet || !result.Succeeded)
+        {
+            _ui.RenderResult(result);
+        }
+
+        if (result.Succeeded && result.Value is not null)
+        {
+            renderText(result.Value);
+        }
+
+        return result.ExitCode;
+    }
+
+    private static object BuildQueryPayload(QueryResultSet resultSet)
+        => new
+        {
+            columns = resultSet.Columns,
+            rows = resultSet.Rows,
+            recordsAffected = resultSet.RecordsAffected,
+            truncated = resultSet.Truncated
+        };
+
+    private static object BuildTrashPayload(TrashEntry entry)
+        => new
+        {
+            trashId = entry.TrashId,
+            entryType = entry.EntryType,
+            displayName = entry.DisplayName,
+            parentServerName = entry.ParentServerName,
+            parentDatabaseName = entry.ParentDatabaseName,
+            deletedAtUtc = entry.DeletedAtUtc
+        };
+
+    private static object BuildConfigPayload(SqlManagerConfig config, string configPath)
+        => new
+        {
+            configPath,
+            selectedServerName = config.SelectedServerName,
+            themeName = config.ThemeName,
+            encryptPasswords = config.EncryptPasswords,
+            servers = config.Servers.Select(server => new
+            {
+                serverIdentifier = ServerConnections.GetIdentifier(server),
+                displayName = ServerConnections.GetDisplayName(server),
+                serverName = server.ServerName,
+                provider = server.Provider,
+                port = server.Port,
+                adminDatabase = server.AdminDatabase,
+                adminUsername = server.AdminUsername,
+                databases = server.Databases.Select(database => new
+                {
+                    databaseName = database.DatabaseName,
+                    users = database.Users.Select(user => new
+                    {
+                        username = user.Username,
+                        roles = user.Roles
+                    }).ToList()
+                }).ToList()
+            }).ToList(),
+            trashCount = config.Trash.Count
+        };
+
+    private static bool RequestedJsonOutput(string[] args)
+        => args.Any(argument => argument.Equals("--json", StringComparison.OrdinalIgnoreCase)
+            || argument.Equals("-json", StringComparison.OrdinalIgnoreCase)
+            || argument.Equals("/json", StringComparison.OrdinalIgnoreCase));
+
+    private static string RequireTrashId(CommandOptions options)
+        => string.IsNullOrWhiteSpace(options.TrashId)
+            ? throw new UserInputException("TrashId is required for this command.")
+            : options.TrashId!;
+
+    private static string RequireThemeName(CommandOptions options)
+        => string.IsNullOrWhiteSpace(options.ThemeName)
+            ? throw new UserInputException("ThemeName is required for this command.")
+            : options.ThemeName!;
 
     private async Task EnsurePromptedSecretsAsync(CommandOptions options, CancellationToken cancellationToken)
     {
@@ -224,6 +407,7 @@ internal sealed class SqlManagerApplication
             && summary.Value.EncryptPasswords
             && string.IsNullOrWhiteSpace(options.EncryptionPassword)
             && options.Command is not CommandKind.Help and not CommandKind.Version and not CommandKind.Tui and not CommandKind.ViewConfig and not CommandKind.ShowDatabases and not CommandKind.ShowUsers and not CommandKind.EnableConfigEncryption;
+
 
         if (needsEncryptionPassword)
         {
@@ -241,11 +425,17 @@ internal sealed class SqlManagerApplication
         }
 
         var needsAdminPassword = options.Command is CommandKind.SyncServer
+            or CommandKind.TestConnection
             or CommandKind.CreateDatabase
             or CommandKind.CreateUser
+            or CommandKind.SetUserAccess
             or CommandKind.AddRole
             or CommandKind.RemoveRole
             or CommandKind.ShowUsers
+            or CommandKind.ShowDatabaseSizes
+            or CommandKind.ShowTables
+            or CommandKind.ShowConnections
+            or CommandKind.RunQuery
             or CommandKind.RemoveUser
             or CommandKind.UpdatePassword;
 
@@ -273,7 +463,9 @@ internal sealed class SqlManagerApplication
 
     private async Task TryHydrateStoredAdminCredentialsAsync(CommandOptions options, CancellationToken cancellationToken)
     {
-        if (options.Command is CommandKind.Help or CommandKind.Tui or CommandKind.ViewConfig or CommandKind.SelectServer or CommandKind.EnableConfigEncryption or CommandKind.DisableConfigEncryption or CommandKind.MigrateConfigEncryptionFormat)
+        if (options.Command is CommandKind.Help or CommandKind.Tui or CommandKind.ViewConfig or CommandKind.SelectServer
+            or CommandKind.RemoveServer or CommandKind.SetTheme or CommandKind.ShowTrash or CommandKind.RestoreTrash
+            or CommandKind.EnableConfigEncryption or CommandKind.DisableConfigEncryption or CommandKind.MigrateConfigEncryptionFormat)
         {
             return;
         }
@@ -310,7 +502,13 @@ internal sealed class SqlManagerApplication
         }
 
         options.ServerIdentifier ??= ServerConnections.GetIdentifier(server);
-        options.DisplayName ??= ServerConnections.GetDisplayName(server);
+        if (options.Command != CommandKind.EditServer)
+        {
+            // edit-server derives the label from the (possibly renamed) host when none is supplied,
+            // so pre-filling the stored one here would pin it to the old name forever.
+            options.DisplayName ??= ServerConnections.GetDisplayName(server);
+        }
+
         options.ServerName ??= server.ServerName;
         options.Provider ??= server.Provider;
         options.Port ??= server.Port;

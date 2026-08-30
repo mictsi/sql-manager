@@ -28,10 +28,10 @@ public sealed class ConfigStoreTests
             }
             """;
 
-            await File.WriteAllTextAsync(filePath, json);
+            await File.WriteAllTextAsync(filePath, json, TestContext.Current.CancellationToken);
 
             var store = new ConfigStore();
-            var config = await store.LoadAsync(filePath, CancellationToken.None);
+            var config = await store.LoadAsync(filePath, TestContext.Current.CancellationToken);
 
             var server = Assert.Single(config.Servers);
             Assert.Equal(SqlProviders.PostgreSql, server.Provider);
@@ -70,10 +70,10 @@ public sealed class ConfigStoreTests
             }
             """;
 
-            await File.WriteAllTextAsync(filePath, json);
+            await File.WriteAllTextAsync(filePath, json, TestContext.Current.CancellationToken);
 
             var store = new ConfigStore();
-            var config = await store.LoadAsync(filePath, CancellationToken.None);
+            var config = await store.LoadAsync(filePath, TestContext.Current.CancellationToken);
 
             var server = Assert.Single(config.Servers);
             Assert.Equal(SqlProviders.SqlServer, server.Provider);
@@ -113,9 +113,9 @@ public sealed class ConfigStoreTests
             };
 
             var store = new ConfigStore();
-            await store.SaveAsync(filePath, config, CancellationToken.None);
+            await store.SaveAsync(filePath, config, TestContext.Current.CancellationToken);
 
-            using var document = JsonDocument.Parse(await File.ReadAllTextAsync(filePath));
+            using var document = JsonDocument.Parse(await File.ReadAllTextAsync(filePath, TestContext.Current.CancellationToken));
             var server = document.RootElement.GetProperty("servers")[0];
             Assert.Equal("postgresql", server.GetProperty("provider").GetString());
             Assert.Equal(5432, server.GetProperty("port").GetInt32());
@@ -157,10 +157,10 @@ public sealed class ConfigStoreTests
             }
             """;
 
-            await File.WriteAllTextAsync(filePath, json);
+            await File.WriteAllTextAsync(filePath, json, TestContext.Current.CancellationToken);
 
             var store = new ConfigStore();
-            var config = await store.LoadAsync(filePath, CancellationToken.None);
+            var config = await store.LoadAsync(filePath, TestContext.Current.CancellationToken);
 
             var server = Assert.Single(config.Servers);
             Assert.Equal(SqlProviders.MySql, server.Provider);
@@ -194,12 +194,12 @@ public sealed class ConfigStoreTests
             };
 
             var store = new ConfigStore();
-            await store.SaveAsync(filePath, config, CancellationToken.None);
+            await store.SaveAsync(filePath, config, TestContext.Current.CancellationToken);
 
-            using var document = JsonDocument.Parse(await File.ReadAllTextAsync(filePath));
+            using var document = JsonDocument.Parse(await File.ReadAllTextAsync(filePath, TestContext.Current.CancellationToken));
             Assert.Equal("Obsidian", document.RootElement.GetProperty("themeName").GetString());
 
-            var loaded = await store.LoadAsync(filePath, CancellationToken.None);
+            var loaded = await store.LoadAsync(filePath, TestContext.Current.CancellationToken);
             Assert.Equal("Obsidian", loaded.ThemeName);
         }
         finally

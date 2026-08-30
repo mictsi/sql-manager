@@ -160,6 +160,7 @@ internal sealed class TerminalGuiRunner
             ("Select Active Server", (Action)ShowSelectServerDialog),
             ("Add Server", (Action)ShowAddServerDialog),
             ("Edit Server", (Action)ShowEditServerDialog),
+            ("Remove Server", (Action)ShowRemoveServerDialog),
             ("Sync Server Configuration", (Action)ShowSyncServerDialog),
             ("Show Databases", (Action)ShowDatabasesDialog),
             ("Create Database", (Action)ShowCreateDatabaseDialog),
@@ -176,8 +177,18 @@ internal sealed class TerminalGuiRunner
             ("Update Password", (Action)ShowUpdatePasswordDialog)
         };
 
-        _mainMenuColumns.Add(AddMenuColumn(window, 0, "Server Management", 1, mainColumnsTopY, Dim.Percent(50) - 2, serverActions));
-        _mainMenuColumns.Add(AddMenuColumn(window, 1, "User Management", Pos.Percent(50) + 1, mainColumnsTopY, Dim.Fill(2), userActions));
+        var insightActions = new (string Title, Action Action)[]
+        {
+            ("Test Connection", (Action)ShowTestConnectionDialog),
+            ("Database Sizes", (Action)ShowDatabaseSizesDialog),
+            ("Show Tables", (Action)ShowTablesDialog),
+            ("Active Sessions", (Action)ShowConnectionsDialog),
+            ("Query Console", (Action)ShowQueryConsoleDialog)
+        };
+
+        _mainMenuColumns.Add(AddMenuColumn(window, 0, "Server Management", 1, mainColumnsTopY, Dim.Percent(33) - 2, serverActions));
+        _mainMenuColumns.Add(AddMenuColumn(window, 1, "User Management", Pos.Percent(33) + 1, mainColumnsTopY, Dim.Percent(33) - 2, userActions));
+        _mainMenuColumns.Add(AddMenuColumn(window, 2, "Server Insights", Pos.Percent(66) + 1, mainColumnsTopY, Dim.Fill(2), insightActions));
 
         window.Add(menuBar, activeServerPrefixLabel, _activeServerValueLabel, instructionsLabel);
     }
@@ -1480,6 +1491,307 @@ internal sealed class TerminalGuiRunner
         }
     }
 
+    private void ShowRemoveServerDialog()
+    {
+        var server = RequireActiveServer();
+        if (server is null)
+        {
+            return;
+        }
+
+        var trackedDatabases = server.Databases.Count;
+        var trackedUsers = server.Databases.Sum(database => database.Users.Count);
+        var result = ShowServerDialog(
+            "Remove Server",
+            server,
+            14,
+            "Remove",
+            dialog =>
+            {
+                AddValueRow(dialog, 1, "Host:", server.ServerName);
+                AddValueRow(dialog, 3, "Provider:", SqlProviders.GetDisplayName(server.Provider));
+                AddAlignedText(dialog, 5, $"This removes the connection and its {trackedDatabases} tracked database(s) and {trackedUsers} tracked user record(s) from the config.");
+                AddAlignedText(dialog, 7, "Nothing is dropped on the live server. The entry moves to the trash bin and can be recovered.");
+            },
+            () => ExecuteOperation(
+                _service.RemoveServerAsync(new CommandOptions
+                {
+                    Command = CommandKind.RemoveServer,
+                    ConfigPath = _configPath,
+                    EncryptionPassword = GetConfigEncryptionPassword(),
+                    ServerIdentifier = ServerConnections.GetIdentifier(server)
+                }, _cancellationToken),
+                "Removing",
+                "Removing the connection from the config..."));
+
+        if (result?.Result is not null)
+        {
+            ShowResult(result.Result);
+        }
+    }
+
+    private void ShowTestConnectionDialog()
+    {
+        var server = RequireActiveServer();
+        if (server is null)
+        {
+            return;
+        }
+
+        var adminUserField = CreateTextField(server.AdminUsername);
+        var adminPasswordField = CreateSecretField(server.AdminPassword);
+        var result = ShowServerDialog(
+            "Test Connection",
+            server,
+            14,
+            "Test",
+            dialog =>
+            {
+                var nextY = AddAdminCredentialSection(dialog, 1, server, adminUserField, adminPasswordField);
+                AddAlignedText(dialog, nextY, $"Opens a {SqlProviders.GetDisplayName(server.Provider)} connection to {server.ServerName} and runs a probe query.");
+            },
+            () => ExecuteOperation(
+                _service.TestServerConnectionAsync(new CommandOptions
+                {
+                    Command = CommandKind.TestConnection,
+                    ConfigPath = _configPath,
+                    EncryptionPassword = GetConfigEncryptionPassword(),
+                    ServerIdentifier = ServerConnections.GetIdentifier(server),
+                    ServerName = server.ServerName,
+                    AdminUsername = ResolveAdminUsername(server, adminUserField),
+                    AdminPassword = ResolveAdminPassword(server, adminPasswordField)
+                }, _cancellationToken),
+                "Testing",
+                "Connecting to the server. Press Ctrl+C to cancel."));
+
+        if (result?.Result is not null)
+        {
+            ShowResult(result.Result);
+        }
+    }
+
+    private void ShowDatabaseSizesDialog()
+        => RunServerInsight(
+            "Database Sizes",
+            (server, options) =>
+            {
+                options.Command = CommandKind.ShowDatabaseSizes;
+                return _service.ShowDatabaseSizesAsync(options, _cancellationToken);
+            });
+
+    private void ShowConnectionsDialog()
+        => RunServerInsight(
+            "Active Sessions",
+            (server, options) =>
+            {
+                options.Command = CommandKind.ShowConnections;
+                return _service.ShowConnectionsAsync(options, _cancellationToken);
+            });
+
+    private void ShowTablesDialog()
+    {
+        var server = RequireActiveServer();
+        if (server is null)
+        {
+            return;
+        }
+
+        var databaseName = PromptDatabaseName(server, "Show Tables");
+        if (string.IsNullOrWhiteSpace(databaseName))
+        {
+            return;
+        }
+
+        RunServerInsight(
+            $"Tables in {databaseName}",
+            (_, options) =>
+            {
+                options.Command = CommandKind.ShowTables;
+                options.DatabaseName = databaseName;
+                return _service.ShowTablesAsync(options, _cancellationToken);
+            },
+            server);
+    }
+
+    /// <summary>
+    /// Shared plumbing for the read-only insight views: resolve the active server, run the
+    /// query with the stored admin credentials, and show the result set as an aligned table.
+    /// </summary>
+    private void RunServerInsight(string title, Func<ServerConfig, CommandOptions, Task<OperationResult<QueryResultSet>>> execute, ServerConfig? activeServer = null)
+    {
+        var server = activeServer ?? RequireActiveServer();
+        if (server is null)
+        {
+            return;
+        }
+
+        var options = new CommandOptions
+        {
+            Command = CommandKind.ShowDatabaseSizes,
+            ConfigPath = _configPath,
+            EncryptionPassword = GetConfigEncryptionPassword(),
+            ServerIdentifier = ServerConnections.GetIdentifier(server),
+            ServerName = server.ServerName
+        };
+
+        var result = WaitForTaskCompletion(
+            execute(server, options),
+            title,
+            $"Querying {SqlProviders.GetDisplayName(server.Provider)}. Press Ctrl+C to cancel.");
+
+        if (result.ExitCode == 130)
+        {
+            _exitCode = 130;
+        }
+
+        if (!result.Succeeded || result.Value is null)
+        {
+            ShowResult(result);
+            return;
+        }
+
+        ShowTextDialog(title, FormatQueryResultSet(result.Message, result.Details, result.Value));
+    }
+
+    private void ShowQueryConsoleDialog()
+    {
+        var server = RequireActiveServer();
+        if (server is null)
+        {
+            return;
+        }
+
+        var databaseField = CreateTextField(server.Databases.Count == 1 ? server.Databases[0].DatabaseName : server.AdminDatabase);
+        var editor = CreateEditableTextView();
+        var runButton = new Button { Text = "Run (Ctrl+R)", IsDefault = true };
+        var closeButton = new Button { Text = "Close" };
+        var dialog = new Dialog
+        {
+            Title = $"Query Console - {ServerConnections.GetSelectionDisplay(server)}",
+            Width = 100,
+            Height = 26,
+            TabStop = TabBehavior.TabGroup
+        };
+        ApplyTheme(dialog, TerminalThemeSurface.Dialog);
+
+        dialog.Add(new Label { X = 1, Y = 0, Text = $"Host: {server.ServerName} | Provider: {SqlProviders.GetDisplayName(server.Provider)}" });
+        AddField(dialog, 2, "Database:", databaseField);
+        dialog.Add(new Label { X = 1, Y = 4, Text = "SQL (statements run with the stored admin credentials):" });
+
+        editor.X = 1;
+        editor.Y = 5;
+        editor.Width = Dim.Fill(2);
+        editor.Height = Dim.Fill(1);
+        dialog.Add(editor);
+        dialog.Buttons = [runButton, closeButton];
+
+        void RunQuery()
+        {
+            var query = editor.Text?.ToString()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(query))
+            {
+                ShowErrorDialog("Query Console", "Enter a statement to run.");
+                return;
+            }
+
+            var databaseName = GetText(databaseField);
+            var result = WaitForTaskCompletion(
+                _service.RunQueryAsync(new CommandOptions
+                {
+                    Command = CommandKind.RunQuery,
+                    ConfigPath = _configPath,
+                    EncryptionPassword = GetConfigEncryptionPassword(),
+                    ServerIdentifier = ServerConnections.GetIdentifier(server),
+                    ServerName = server.ServerName,
+                    DatabaseName = string.IsNullOrWhiteSpace(databaseName) ? null : databaseName,
+                    Query = query
+                }, _cancellationToken),
+                "Query Console",
+                "Running the statement. Press Ctrl+C to cancel.");
+
+            if (result.ExitCode == 130)
+            {
+                _exitCode = 130;
+            }
+
+            if (!result.Succeeded || result.Value is null)
+            {
+                ShowResult(result);
+                return;
+            }
+
+            ShowTextDialog("Query Result", FormatQueryResultSet(result.Message, result.Details, result.Value));
+        }
+
+        runButton.Accepting += (_, args) =>
+        {
+            args.Handled = true;
+            RunGuardedUiAction("Query Console", RunQuery);
+        };
+        closeButton.Accepting += (_, args) =>
+        {
+            args.Handled = true;
+            dialog.RequestStop();
+        };
+        dialog.KeyDown += (_, key) =>
+        {
+            if (key == Key.R.WithCtrl)
+            {
+                key.Handled = true;
+                RunGuardedUiAction("Query Console", RunQuery);
+            }
+        };
+
+        ConfigureEscapeToClose(dialog, dialog.RequestStop);
+        editor.SetFocus();
+        RequireApp().Run(dialog);
+        dialog.Dispose();
+    }
+
+    /// <summary>
+    /// Renders a result set as a fixed-width table. Column widths are capped so one wide
+    /// value cannot push the rest of the row off the dialog.
+    /// </summary>
+    private static string FormatQueryResultSet(string message, IReadOnlyList<string> details, QueryResultSet resultSet)
+    {
+        const int maxColumnWidth = 40;
+        var lines = new List<string> { message };
+        lines.AddRange(details);
+        lines.Add(string.Empty);
+
+        if (resultSet.Columns.Count == 0)
+        {
+            lines.Add(resultSet.RecordsAffected >= 0
+                ? $"{resultSet.RecordsAffected} row(s) affected."
+                : "The statement returned no result set.");
+            return string.Join(Environment.NewLine, lines);
+        }
+
+        static string Clip(string value, int width)
+            => value.Length <= width ? value : value[..Math.Max(0, width - 1)] + "\u2026";
+
+        var widths = resultSet.Columns
+            .Select((column, index) => Math.Min(
+                maxColumnWidth,
+                Math.Max(column.Length, resultSet.Rows.Count == 0 ? 0 : resultSet.Rows.Max(row => (row[index] ?? string.Empty).Length))))
+            .ToArray();
+
+        lines.Add(string.Join("  ", resultSet.Columns.Select((column, index) => Clip(column, widths[index]).PadRight(widths[index]))));
+        lines.Add(string.Join("  ", widths.Select(width => new string('-', width))));
+
+        foreach (var row in resultSet.Rows)
+        {
+            lines.Add(string.Join("  ", row.Select((value, index) => Clip(value ?? string.Empty, widths[index]).PadRight(widths[index]))));
+        }
+
+        if (resultSet.Rows.Count == 0)
+        {
+            lines.Add("(no rows)");
+        }
+
+        return string.Join(Environment.NewLine, lines);
+    }
+
     private void ShowRemoveDatabaseDialog()
     {
         var server = RequireActiveServer();
@@ -2182,6 +2494,19 @@ internal sealed class TerminalGuiRunner
         var height = Math.Clamp(lines.Length + 7, 8, 24);
         return new Size(width, height);
     }
+
+    private static Terminal.Gui.Editor.Editor CreateEditableTextView(string text = "")
+        => new()
+        {
+            ReadOnly = false,
+            Multiline = true,
+            WordWrap = false,
+            Text = text,
+            TabStop = TabBehavior.TabStop,
+            CanFocus = true,
+            MousePositionTracking = true,
+            ViewportSettings = ViewportSettingsFlags.HasScrollBars
+        };
 
     private static View CreateSelectableReadOnlyTextView(string text, bool wordWrap = false)
         => new Terminal.Gui.Editor.Editor

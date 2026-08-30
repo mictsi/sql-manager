@@ -135,6 +135,16 @@ internal sealed class TrashEntry
 
 internal sealed record DatabaseUserRow(string UserName, string LoginName, string Roles);
 
+/// <summary>
+/// A provider-agnostic snapshot of a result set. Values are pre-formatted strings so the
+/// same shape can be printed as a table, serialized to JSON, or shown in the TUI.
+/// </summary>
+internal sealed record QueryResultSet(
+    IReadOnlyList<string> Columns,
+    IReadOnlyList<IReadOnlyList<string>> Rows,
+    int RecordsAffected,
+    bool Truncated);
+
 internal sealed record ResolvedServerContext(
     SqlManagerConfig Config,
     ServerConfig? ServerConfig,

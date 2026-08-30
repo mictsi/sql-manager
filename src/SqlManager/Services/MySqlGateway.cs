@@ -2,9 +2,9 @@ using MySqlConnector;
 
 namespace SqlManager;
 
-internal sealed class MySqlGateway
+internal class MySqlGateway
 {
-    public async Task ExecuteNonQueryAsync(string server, int? port, string username, string password, string query, string database, SqlTimeoutConfig timeouts, string sslMode, bool pooling, bool allowPublicKeyRetrieval, CancellationToken cancellationToken)
+    public virtual async Task ExecuteNonQueryAsync(string server, int? port, string username, string password, string query, string database, SqlTimeoutConfig timeouts, string sslMode, bool pooling, bool allowPublicKeyRetrieval, CancellationToken cancellationToken)
     {
         await ExecuteWithCommandAsync(
             server,
@@ -25,7 +25,7 @@ internal sealed class MySqlGateway
             cancellationToken);
     }
 
-    public async Task<int> ExecuteScalarIntAsync(string server, int? port, string username, string password, string query, string database, SqlTimeoutConfig timeouts, string sslMode, bool pooling, bool allowPublicKeyRetrieval, CancellationToken cancellationToken)
+    public virtual async Task<int> ExecuteScalarIntAsync(string server, int? port, string username, string password, string query, string database, SqlTimeoutConfig timeouts, string sslMode, bool pooling, bool allowPublicKeyRetrieval, CancellationToken cancellationToken)
     {
         var result = await ExecuteWithCommandAsync(
             server,
@@ -43,7 +43,7 @@ internal sealed class MySqlGateway
         return Convert.ToInt32(result);
     }
 
-    public async Task<IReadOnlyList<string>> QueryNamesAsync(string server, int? port, string username, string password, string query, string database, SqlTimeoutConfig timeouts, string sslMode, bool pooling, bool allowPublicKeyRetrieval, CancellationToken cancellationToken)
+    public virtual async Task<IReadOnlyList<string>> QueryNamesAsync(string server, int? port, string username, string password, string query, string database, SqlTimeoutConfig timeouts, string sslMode, bool pooling, bool allowPublicKeyRetrieval, CancellationToken cancellationToken)
     {
         var results = new List<string>();
         await ExecuteWithCommandAsync(
@@ -72,7 +72,7 @@ internal sealed class MySqlGateway
         return results;
     }
 
-    public async Task<IReadOnlyList<DatabaseUserRow>> QueryDatabaseUsersAsync(string server, int? port, string username, string password, string database, string query, SqlTimeoutConfig timeouts, string sslMode, bool pooling, bool allowPublicKeyRetrieval, CancellationToken cancellationToken)
+    public virtual async Task<IReadOnlyList<DatabaseUserRow>> QueryDatabaseUsersAsync(string server, int? port, string username, string password, string database, string query, SqlTimeoutConfig timeouts, string sslMode, bool pooling, bool allowPublicKeyRetrieval, CancellationToken cancellationToken)
     {
         var rows = new List<DatabaseUserRow>();
         await ExecuteWithCommandAsync(
@@ -102,6 +102,31 @@ internal sealed class MySqlGateway
             cancellationToken);
 
         return rows;
+    }
+
+    public virtual async Task<QueryResultSet> QueryResultSetAsync(string server, int? port, string username, string password, string query, string database, SqlTimeoutConfig timeouts, string sslMode, bool pooling, bool allowPublicKeyRetrieval, int maxRows, CancellationToken cancellationToken)
+    {
+        QueryResultSet? resultSet = null;
+        await ExecuteWithCommandAsync(
+            server,
+            port,
+            username,
+            password,
+            query,
+            database,
+            timeouts,
+            sslMode,
+            pooling,
+            allowPublicKeyRetrieval,
+            async command =>
+            {
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                resultSet = await QueryResultReader.ReadAsync(reader, maxRows, cancellationToken);
+                return 0;
+            },
+            cancellationToken);
+
+        return resultSet ?? new QueryResultSet([], [], 0, false);
     }
 
     private static async Task<T> ExecuteWithCommandAsync<T>(

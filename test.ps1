@@ -36,7 +36,8 @@ function Get-TestProjects {
 		if (
 			$projectFile.BaseName -match '(?:\.|-)Tests?$' -or
 			$projectContents -match '<IsTestProject>\s*true\s*</IsTestProject>' -or
-			$projectContents -match 'Microsoft\.NET\.Test\.Sdk'
+			$projectContents -match 'Microsoft\.NET\.Test\.Sdk' -or
+			$projectContents -match 'xunit\.v3'
 		) {
 			$projectFile
 		}
@@ -65,7 +66,7 @@ foreach ($testProject in $testProjects) {
 	Write-Host "Running tests for $($testProject.FullName)..." -ForegroundColor Green
 	Invoke-DotNet -Arguments @(
 		'test',
-		$testProject.FullName,
+		'--project', $testProject.FullName,
 		'--configuration', $Configuration,
 		'--no-restore'
 	)

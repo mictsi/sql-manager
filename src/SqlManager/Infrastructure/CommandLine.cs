@@ -10,9 +10,19 @@ internal enum CommandKind
     ViewConfig,
     InitConfig,
     AddServer,
+    EditServer,
+    RemoveServer,
     SelectServer,
     SyncServer,
+    TestConnection,
+    SetTheme,
+    ShowTrash,
+    RestoreTrash,
     ShowDatabases,
+    ShowDatabaseSizes,
+    ShowTables,
+    ShowConnections,
+    RunQuery,
     CreateDatabase,
     RemoveDatabase,
     CreateUser,
@@ -21,10 +31,17 @@ internal enum CommandKind
     ShowUsers,
     TestUserLogin,
     RemoveUser,
+    SetUserAccess,
     UpdatePassword,
     EnableConfigEncryption,
     DisableConfigEncryption,
     MigrateConfigEncryptionFormat
+}
+
+internal enum OutputFormat
+{
+    Text,
+    Json
 }
 
 internal enum RemovalScope
@@ -63,6 +80,12 @@ internal sealed class CommandOptions
     public IReadOnlyList<DatabaseRoleAssignment> DatabaseRoleAssignments { get; set; } = Array.Empty<DatabaseRoleAssignment>();
     public string? NewUserPassword { get; set; }
     public string? EncryptionPassword { get; set; }
+    public string? Query { get; set; }
+    public int? MaxRows { get; set; }
+    public string? TrashId { get; set; }
+    public string? ThemeName { get; set; }
+    public OutputFormat OutputFormat { get; set; } = OutputFormat.Text;
+    public bool Quiet { get; set; }
     public RemovalScope RemovalScope { get; set; } = RemovalScope.Both;
     public bool RemoveServerLogin { get; set; }
     public bool NonInteractive { get; set; }
@@ -139,6 +162,10 @@ internal static class CommandLineParser
             var commandTimeout = ParseNullableInt(GetSingleOrDefault(optionMap, null, "commandtimeout"), "Command timeout must be a positive integer.");
             var pooling = ParseNullableBool(GetSingleOrDefault(optionMap, null, "pooling"), "Pooling must be true or false.");
             var allowPublicKeyRetrieval = ParseNullableBool(GetSingleOrDefault(optionMap, null, "allowpublickeyretrieval", "allowpublickey"), "AllowPublicKeyRetrieval must be true or false.");
+            var maxRows = ParseNullableInt(GetSingleOrDefault(optionMap, null, "maxrows", "top"), "MaxRows must be a positive integer.");
+            var outputFormat = ParseOutputFormat(optionMap);
+            var query = ParseQuery(optionMap);
+            var databaseRoleAssignments = ParseDatabaseRoleAssignments(optionMap);
             var parsed = new ParsedArguments
             {
                 Command = command.Value,
@@ -168,9 +195,16 @@ internal static class CommandLineParser
                     Roles = roles,
                     NewUserPassword = GetSingleOrDefault(optionMap, null, "newuserpassword", "userpassword"),
                     EncryptionPassword = GetSingleOrDefault(optionMap, null, "encryptionpassword", "configpassword", "unlockpassword"),
+                    DatabaseRoleAssignments = databaseRoleAssignments,
+                    Query = query,
+                    MaxRows = maxRows,
+                    TrashId = GetSingleOrDefault(optionMap, null, "trashid", "entryid"),
+                    ThemeName = GetSingleOrDefault(optionMap, null, "themename", "theme"),
+                    OutputFormat = outputFormat,
+                    Quiet = optionMap.ContainsKey("quiet"),
                     RemovalScope = removalScope,
                     RemoveServerLogin = optionMap.ContainsKey("removeserverlogin"),
-                    NonInteractive = optionMap.ContainsKey("noninteractive")
+                    NonInteractive = optionMap.ContainsKey("noninteractive") || outputFormat == OutputFormat.Json
                 }
             };
 
@@ -182,10 +216,14 @@ internal static class CommandLineParser
         }
     }
 
+    /// <summary>
+    /// Slash-prefixed switches are a Windows convention only. Treating them as options on
+    /// Linux and macOS would swallow every absolute path passed as an option value.
+    /// </summary>
     private static bool IsOptionToken(string token)
         => token.StartsWith("--", StringComparison.Ordinal)
             || token.StartsWith("-", StringComparison.Ordinal)
-            || token.StartsWith("/", StringComparison.Ordinal);
+            || (OperatingSystem.IsWindows() && token.StartsWith("/", StringComparison.Ordinal));
 
     private static void ParseOption(string token, string[] args, ref int index, Dictionary<string, List<string>> optionMap)
     {
@@ -236,9 +274,19 @@ internal static class CommandLineParser
             "viewconfig" or "status" => CommandKind.ViewConfig,
             "initconfig" => CommandKind.InitConfig,
             "addserver" => CommandKind.AddServer,
+            "editserver" or "updateserver" => CommandKind.EditServer,
+            "removeserver" or "deleteserver" => CommandKind.RemoveServer,
             "selectserver" => CommandKind.SelectServer,
             "syncserver" => CommandKind.SyncServer,
+            "testconnection" or "testserverconnection" => CommandKind.TestConnection,
+            "settheme" => CommandKind.SetTheme,
+            "showtrash" or "viewtrash" => CommandKind.ShowTrash,
+            "restoretrash" or "recovertrash" => CommandKind.RestoreTrash,
             "showdatabases" => CommandKind.ShowDatabases,
+            "showdatabasesizes" or "databasesizes" => CommandKind.ShowDatabaseSizes,
+            "showtables" => CommandKind.ShowTables,
+            "showconnections" or "showsessions" => CommandKind.ShowConnections,
+            "runquery" or "query" => CommandKind.RunQuery,
             "createdatabase" => CommandKind.CreateDatabase,
             "removedatabase" => CommandKind.RemoveDatabase,
             "createuser" => CommandKind.CreateUser,
@@ -247,6 +295,7 @@ internal static class CommandLineParser
             "showusers" => CommandKind.ShowUsers,
             "testuserlogin" or "testlogin" or "testuserconnection" => CommandKind.TestUserLogin,
             "removeuser" => CommandKind.RemoveUser,
+            "setuseraccess" or "manageaccess" => CommandKind.SetUserAccess,
             "updatepassword" => CommandKind.UpdatePassword,
             "enableconfigencryption" or "encryptconfig" => CommandKind.EnableConfigEncryption,
             "disableconfigencryption" or "decryptconfig" => CommandKind.DisableConfigEncryption,
@@ -314,6 +363,83 @@ internal static class CommandLineParser
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList()
             .AsReadOnly();
+    }
+
+    private static OutputFormat ParseOutputFormat(IReadOnlyDictionary<string, List<string>> optionMap)
+    {
+        if (optionMap.ContainsKey("json"))
+        {
+            return OutputFormat.Json;
+        }
+
+        var rawFormat = GetSingleOrDefault(optionMap, null, "output", "outputformat", "format");
+        if (string.IsNullOrWhiteSpace(rawFormat))
+        {
+            return OutputFormat.Text;
+        }
+
+        return NormalizeKey(rawFormat) switch
+        {
+            "json" => OutputFormat.Json,
+            "text" or "table" => OutputFormat.Text,
+            _ => throw new InvalidOperationException("Output must be text or json.")
+        };
+    }
+
+    private static string? ParseQuery(IReadOnlyDictionary<string, List<string>> optionMap)
+    {
+        var queryFile = GetSingleOrDefault(optionMap, null, "queryfile", "sqlfile", "file");
+        if (!string.IsNullOrWhiteSpace(queryFile))
+        {
+            if (!File.Exists(queryFile))
+            {
+                throw new InvalidOperationException($"Query file '{queryFile}' was not found.");
+            }
+
+            return File.ReadAllText(queryFile);
+        }
+
+        return GetSingleOrDefault(optionMap, null, "query", "sql", "statement");
+    }
+
+    /// <summary>
+    /// Parses repeatable <c>--access database=role,role</c> pairs. An empty role list revokes
+    /// the user from that database, matching the TUI role matrix.
+    /// </summary>
+    private static ReadOnlyCollection<DatabaseRoleAssignment> ParseDatabaseRoleAssignments(IReadOnlyDictionary<string, List<string>> optionMap)
+    {
+        var assignments = new List<DatabaseRoleAssignment>();
+        foreach (var key in new[] { "access", "databaseroles" })
+        {
+            if (!optionMap.TryGetValue(key, out var values))
+            {
+                continue;
+            }
+
+            foreach (var value in values)
+            {
+                var separatorIndex = value.IndexOf('=');
+                if (separatorIndex <= 0)
+                {
+                    throw new InvalidOperationException($"Access assignment '{value}' must use the form database=role,role.");
+                }
+
+                var databaseName = value[..separatorIndex].Trim();
+                var roles = value[(separatorIndex + 1)..]
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (string.IsNullOrWhiteSpace(databaseName))
+                {
+                    throw new InvalidOperationException($"Access assignment '{value}' must use the form database=role,role.");
+                }
+
+                assignments.Add(new DatabaseRoleAssignment(databaseName, roles));
+            }
+        }
+
+        return assignments.AsReadOnly();
     }
 
     private static RemovalScope ParseRemovalScope(string? rawScope)

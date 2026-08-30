@@ -5,6 +5,9 @@ namespace SqlManager;
 
 internal sealed class ConfigStore
 {
+    public const string BackupSuffix = ".bak";
+    private const string TemporarySuffix = ".tmp";
+
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -55,7 +58,51 @@ internal sealed class ConfigStore
             }, SerializerOptions)
             : JsonSerializer.Serialize(config, SerializerOptions);
 
-        await File.WriteAllTextAsync(path, json, cancellationToken);
+        await WriteAtomicallyAsync(path, json, cancellationToken);
+    }
+
+    /// <summary>
+    /// Writes the config through a temporary file so a crash or full disk cannot leave a
+    /// half-written file where the credentials used to be. The previous file is kept as a
+    /// sibling backup, which is the only copy available when the config is encrypted at rest.
+    /// </summary>
+    private static async Task WriteAtomicallyAsync(string path, string json, CancellationToken cancellationToken)
+    {
+        var temporaryPath = path + TemporarySuffix;
+
+        try
+        {
+            await File.WriteAllTextAsync(temporaryPath, json, cancellationToken);
+
+            if (File.Exists(path))
+            {
+                File.Replace(temporaryPath, path, path + BackupSuffix, ignoreMetadataErrors: true);
+            }
+            else
+            {
+                File.Move(temporaryPath, path);
+            }
+        }
+        catch
+        {
+            TryDeleteTemporaryFile(temporaryPath);
+            throw;
+        }
+    }
+
+    private static void TryDeleteTemporaryFile(string temporaryPath)
+    {
+        try
+        {
+            if (File.Exists(temporaryPath))
+            {
+                File.Delete(temporaryPath);
+            }
+        }
+        catch
+        {
+            // Cleaning up the temporary file must not mask the original failure.
+        }
     }
 
     internal static void NormalizeLoadedConfig(SqlManagerConfig config)
