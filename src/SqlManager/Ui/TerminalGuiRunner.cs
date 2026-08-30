@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using Terminal.Gui;
 using Terminal.Gui.App;
 using Terminal.Gui.Drivers;
@@ -2813,8 +2814,11 @@ internal sealed class TerminalGuiRunner
     {
         var raw = ShowInputDialog(
             "Purge Older Entries",
-            $"Delete entries older than (days) [{_config.TrashRetentionDays}]:",
-            "Purge");
+            "Delete entries older than (days):",
+            "Purge",
+            initialValue: _config.TrashRetentionDays > 0
+                ? _config.TrashRetentionDays.ToString(CultureInfo.InvariantCulture)
+                : null);
         if (string.IsNullOrWhiteSpace(raw))
         {
             return false;
@@ -2830,7 +2834,8 @@ internal sealed class TerminalGuiRunner
                 "Purge Older Entries",
                 $"Delete every trash entry older than {days} day(s) for good?"
                     + Environment.NewLine
-                    + "The passwords those entries were holding go with them.",
+                    + "They cannot be restored from the config afterwards. The sibling .bak file still"
+                    + " holds the previous config until the next save replaces it.",
                 TerminalThemeSurface.Error,
                 "Cancel",
                 "Delete") != 1)
@@ -2849,7 +2854,7 @@ internal sealed class TerminalGuiRunner
         }
 
         var result = WaitForTaskCompletion(
-            _service.PurgeTrashAsync(_configPath, null, days, GetConfigEncryptionPassword(), _cancellationToken),
+            _service.PurgeTrashAsync(_configPath, null, days, false, GetConfigEncryptionPassword(), _cancellationToken),
             "Purge Older Entries",
             "Deleting expired trash entries...");
         ShowResult(result);
@@ -2862,7 +2867,8 @@ internal sealed class TerminalGuiRunner
                 "Empty Trash",
                 $"Delete all {entryCount} trash entry(ies) for good?"
                     + Environment.NewLine
-                    + "Nothing here can be restored afterwards, and their stored passwords go with them.",
+                    + "Nothing here can be restored from the config afterwards. The sibling .bak file"
+                    + " still holds the previous config until the next save replaces it.",
                 TerminalThemeSurface.Error,
                 "Cancel",
                 "Delete") != 1)
@@ -2871,7 +2877,7 @@ internal sealed class TerminalGuiRunner
         }
 
         var result = WaitForTaskCompletion(
-            _service.PurgeTrashAsync(_configPath, null, null, GetConfigEncryptionPassword(), _cancellationToken),
+            _service.PurgeTrashAsync(_configPath, null, null, true, GetConfigEncryptionPassword(), _cancellationToken),
             "Empty Trash",
             "Emptying the trash bin...");
         ShowResult(result);
@@ -2933,7 +2939,8 @@ internal sealed class TerminalGuiRunner
                     "Delete Trash Entry",
                     $"Delete '{entry.DisplayName}' from the trash bin for good?"
                         + Environment.NewLine
-                        + "This is the last copy of anything it was holding, including stored passwords.",
+                        + "It cannot be restored from the config afterwards. The sibling .bak file still"
+                        + " holds the previous config until the next save replaces it.",
                     TerminalThemeSurface.Error,
                     "Cancel",
                     "Delete") != 1)
@@ -2942,7 +2949,7 @@ internal sealed class TerminalGuiRunner
             }
 
             var result = WaitForTaskCompletion(
-                _service.PurgeTrashAsync(_configPath, entry.TrashId, null, GetConfigEncryptionPassword(), _cancellationToken),
+                _service.PurgeTrashAsync(_configPath, entry.TrashId, null, false, GetConfigEncryptionPassword(), _cancellationToken),
                 "Delete Trash Entry",
                 "Deleting entry for good...");
             ShowResult(result);
@@ -3060,9 +3067,14 @@ internal sealed class TerminalGuiRunner
             .Password
             ?? string.Empty;
 
-    private string? ShowInputDialog(string title, string label, string primaryButtonText, string backButtonText = "Back")
+    private string? ShowInputDialog(
+        string title,
+        string label,
+        string primaryButtonText,
+        string backButtonText = "Back",
+        string? initialValue = null)
     {
-        var field = CreateTextField();
+        var field = CreateTextField(initialValue);
         string? value = null;
         var primary = new Button { Text = primaryButtonText };
         var back = new Button { Text = backButtonText };

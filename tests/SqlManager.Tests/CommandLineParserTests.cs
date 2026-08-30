@@ -341,4 +341,36 @@ public sealed class CommandLineParserTests
         var negative = CommandLineParser.Parse(["set-trash-retention", "--retention-days", "-1"], "sql-config.json");
         Assert.False(negative.Succeeded);
     }
+
+    [Fact]
+    public void Parse_TreatsTheEmptyTrashCommandAsAWholeBinPurge()
+    {
+        // 'empty-trash' is a command word, not an option, so it never reaches optionMap.
+        var result = CommandLineParser.Parse(["empty-trash"], "sql-config.json");
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(CommandKind.PurgeTrash, result.Value!.Command);
+        Assert.True(result.Value.Options.PurgeAllTrash);
+    }
+
+    [Fact]
+    public void Parse_DoesNotTreatDeleteTrashAsAWholeBinPurge()
+    {
+        var result = CommandLineParser.Parse(["delete-trash"], "sql-config.json");
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(CommandKind.PurgeTrash, result.Value!.Command);
+        Assert.False(result.Value.Options.PurgeAllTrash);
+    }
+
+    [Fact]
+    public void Parse_KeepsBothPurgeTargetsSoConflictsCanBeRejected()
+    {
+        var result = CommandLineParser.Parse(
+            ["purge-trash", "--all", "--older-than-days", "30"], "sql-config.json");
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.True(result.Value!.Options.PurgeAllTrash);
+        Assert.Equal(30, result.Value.Options.OlderThanDays);
+    }
 }

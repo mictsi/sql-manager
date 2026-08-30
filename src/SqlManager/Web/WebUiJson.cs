@@ -79,6 +79,28 @@ internal static class WebUiJson
         };
     }
 
+    /// <summary>
+    /// Reads a whole number, refusing a value that is present but not one — a fraction, or
+    /// something past <see cref="int"/>. Returning null for those would be indistinguishable
+    /// from the field being absent, and a caller that reads absence as "no limit" would then
+    /// treat a typo as a much larger request than the one that was sent.
+    /// </summary>
+    public static int? GetRequiredIntOrNull(JsonElement body, string name)
+    {
+        if (!TryGetProperty(body, name, out var property))
+        {
+            return null;
+        }
+
+        if (property.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        return GetInt(body, name)
+            ?? throw new UserInputException($"'{name}' must be a whole number.");
+    }
+
     public static bool? GetBool(JsonElement body, string name)
     {
         if (!TryGetProperty(body, name, out var property))

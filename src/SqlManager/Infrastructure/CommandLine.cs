@@ -163,6 +163,11 @@ internal static class CommandLineParser
                 rawCommand = "term";
             }
 
+            // 'empty-trash' is a command word, so it never lands in optionMap the way
+            // '--empty-trash' does. Without this it would resolve to PurgeTrash and then be
+            // rejected for naming no target.
+            var emptyTrashCommand = !string.IsNullOrWhiteSpace(rawCommand)
+                && NormalizeKey(rawCommand) == "emptytrash";
             var command = ResolveCommand(rawCommand);
             if (command is null)
             {
@@ -222,7 +227,10 @@ internal static class CommandLineParser
                     MaxRows = maxRows,
                     TrashId = GetSingleOrDefault(optionMap, null, "trashid", "entryid"),
                     OlderThanDays = olderThanDays,
-                    PurgeAllTrash = optionMap.ContainsKey("all") || optionMap.ContainsKey("alltrash") || optionMap.ContainsKey("emptytrash"),
+                    PurgeAllTrash = emptyTrashCommand
+                        || optionMap.ContainsKey("all")
+                        || optionMap.ContainsKey("alltrash")
+                        || optionMap.ContainsKey("emptytrash"),
                     TrashRetentionDays = trashRetentionDays,
                     ThemeName = GetSingleOrDefault(optionMap, null, "themename", "theme"),
                     UiPort = uiPort,

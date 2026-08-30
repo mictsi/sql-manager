@@ -50,8 +50,9 @@ internal static class HelpContent
         "Encrypted configs can be unlocked for CLI operations with --encryption-password <password>.",
         "Add --json for a single machine-readable result document, or --quiet to print only failures and data.",
         "set-user-access takes repeatable --access database=role,role pairs; an empty role list removes the user from that database.",
-        "purge-trash deletes for good, including the passwords the entry was holding; emptying the whole bin needs --all.",
-        "set-trash-retention only remembers a default window for purge-trash; nothing is ever deleted on its own.",
+        "purge-trash needs exactly one target: --trash-id, --older-than-days, or --all (also spelled 'empty-trash').",
+        "Purged entries cannot be restored from the config, though the sibling .bak file holds the previous config until the next save.",
+        "set-trash-retention remembers a default window for the terminal and web UIs; purge-trash always needs an explicit target.",
         "-ui opens the browser UI on loopback only, guarded by a one-off token printed with the URL.",
         "Running with no arguments asks which front end to open; redirected input starts the terminal UI."
     ];

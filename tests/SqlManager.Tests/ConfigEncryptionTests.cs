@@ -870,6 +870,111 @@ public sealed class ConfigEncryptionTests
         }
     }
 
+    [Fact]
+    public async Task PurgeTrashAsync_RoundTripsThroughAnEncryptedConfig()
+    {
+        var filePath = Path.Combine(Path.GetTempPath(), $"sql-manager-trash-encrypted-{Guid.NewGuid():N}.json");
+
+        try
+        {
+            var store = new ConfigStore();
+            var config = CreatePlaintextConfig();
+            config.TrashRetentionDays = 30;
+            config.Trash =
+            [
+                new TrashEntry
+                {
+                    TrashId = "trash-old",
+                    EntryType = "database",
+                    DisplayName = "RetiredDB",
+                    ParentServerName = "1",
+                    DeletedAtUtc = DateTimeOffset.UtcNow.AddDays(-90).ToString("O"),
+                    PayloadJson = "{\"databaseName\":\"RetiredDB\"}"
+                },
+                new TrashEntry
+                {
+                    TrashId = "trash-new",
+                    EntryType = "database",
+                    DisplayName = "RecentDB",
+                    ParentServerName = "1",
+                    DeletedAtUtc = DateTimeOffset.UtcNow.AddDays(-2).ToString("O"),
+                    PayloadJson = "{\"databaseName\":\"RecentDB\"}"
+                }
+            ];
+            await store.SaveAsync(filePath, config, TestContext.Current.CancellationToken);
+
+            var service = CreateService();
+            Assert.True((await service.ConfigurePasswordEncryptionAsync(
+                filePath, true, "ComplexPass!123", TestContext.Current.CancellationToken)).Succeeded);
+
+            // Without the password the bin cannot be read, so it must not be emptied either.
+            var locked = await service.PurgeTrashAsync(filePath, null, null, true, null, TestContext.Current.CancellationToken);
+            Assert.False(locked.Succeeded);
+
+            var purge = await service.PurgeTrashAsync(
+                filePath, null, 30, false, "ComplexPass!123", TestContext.Current.CancellationToken);
+            Assert.True(purge.Succeeded, purge.Message);
+            Assert.Equal(1, purge.Value);
+
+            // The file stays encrypted, and the surviving entry is not sitting in it as plaintext.
+            var fileContent = await File.ReadAllTextAsync(filePath, TestContext.Current.CancellationToken);
+            Assert.Contains("\"encryptedPayload\"", fileContent, StringComparison.Ordinal);
+            Assert.DoesNotContain("RecentDB", fileContent, StringComparison.Ordinal);
+
+            var unlocked = await service.LoadConfigSummaryAsync(
+                filePath, "ComplexPass!123", TestContext.Current.CancellationToken);
+            Assert.True(unlocked.Succeeded, unlocked.Message);
+
+            var survivor = Assert.Single(unlocked.Value!.Trash);
+            Assert.Equal("RecentDB", survivor.DisplayName);
+            Assert.Equal("{\"databaseName\":\"RecentDB\"}", survivor.PayloadJson);
+
+            // Everything the purge did not target survives, retention window included.
+            Assert.Equal(30, unlocked.Value.TrashRetentionDays);
+            var server = Assert.Single(unlocked.Value.Servers);
+            Assert.Equal("ServerAdminSecret123!", server.AdminPassword);
+            Assert.Equal("reader-password", Assert.Single(Assert.Single(server.Databases).Users).Password);
+        }
+        finally
+        {
+            if (File.Exists(filePath))
+            {
+                File.Delete(filePath);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task UpdateTrashRetentionAsync_PersistsThroughAnEncryptedConfig()
+    {
+        var filePath = Path.Combine(Path.GetTempPath(), $"sql-manager-retention-encrypted-{Guid.NewGuid():N}.json");
+
+        try
+        {
+            await new ConfigStore().SaveAsync(filePath, CreatePlaintextConfig(), TestContext.Current.CancellationToken);
+
+            var service = CreateService();
+            Assert.True((await service.ConfigurePasswordEncryptionAsync(
+                filePath, true, "ComplexPass!123", TestContext.Current.CancellationToken)).Succeeded);
+
+            var update = await service.UpdateTrashRetentionAsync(
+                filePath, 45, "ComplexPass!123", TestContext.Current.CancellationToken);
+            Assert.True(update.Succeeded, update.Message);
+
+            var unlocked = await service.LoadConfigSummaryAsync(
+                filePath, "ComplexPass!123", TestContext.Current.CancellationToken);
+            Assert.Equal(45, unlocked.Value!.TrashRetentionDays);
+            Assert.Equal("ServerAdminSecret123!", Assert.Single(unlocked.Value.Servers).AdminPassword);
+        }
+        finally
+        {
+            if (File.Exists(filePath))
+            {
+                File.Delete(filePath);
+            }
+        }
+    }
+
     private static SqlManagerService CreateService()
         => new(new ConfigStore(), new ConfigPasswordProtector(), new PasswordGenerator(), new SqlServerGateway(), new PostgreSqlGateway(), new MySqlGateway());
 

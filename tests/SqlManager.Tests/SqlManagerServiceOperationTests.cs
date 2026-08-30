@@ -461,7 +461,7 @@ public sealed class SqlManagerServiceOperationTests
         var target = fixture.LoadedTrashId("delete-me");
 
         var result = await fixture.Service.PurgeTrashAsync(
-            fixture.ConfigPath, target, null, null, TestContext.Current.CancellationToken);
+            fixture.ConfigPath, target, null, false, null, TestContext.Current.CancellationToken);
 
         Assert.True(result.Succeeded, result.Message);
         Assert.Equal(1, result.Value);
@@ -477,7 +477,7 @@ public sealed class SqlManagerServiceOperationTests
             config.Trash.Add(Trashed("keep-me", DateTimeOffset.UtcNow)));
 
         var result = await fixture.Service.PurgeTrashAsync(
-            fixture.ConfigPath, "not-a-real-id", null, null, TestContext.Current.CancellationToken);
+            fixture.ConfigPath, "not-a-real-id", null, false, null, TestContext.Current.CancellationToken);
 
         Assert.False(result.Succeeded);
         Assert.Contains("was not found", result.Message, StringComparison.OrdinalIgnoreCase);
@@ -487,7 +487,7 @@ public sealed class SqlManagerServiceOperationTests
     }
 
     [Fact]
-    public async Task PurgeTrashAsync_EmptiesTheBinWhenNoWindowIsGiven()
+    public async Task PurgeTrashAsync_EmptiesTheBinOnlyWhenAskedForExplicitly()
     {
         await using var fixture = await ConfigFixture.CreateAsync(config =>
         {
@@ -495,8 +495,14 @@ public sealed class SqlManagerServiceOperationTests
             config.Trash.Add(Trashed("new", DateTimeOffset.UtcNow));
         });
 
+        // Naming no target at all must be refused rather than treated as "everything".
+        var unspecified = await fixture.Service.PurgeTrashAsync(
+            fixture.ConfigPath, null, null, false, null, TestContext.Current.CancellationToken);
+        Assert.False(unspecified.Succeeded);
+        Assert.Equal(2, (await fixture.LoadAsync()).Trash.Count);
+
         var result = await fixture.Service.PurgeTrashAsync(
-            fixture.ConfigPath, null, null, null, TestContext.Current.CancellationToken);
+            fixture.ConfigPath, null, null, true, null, TestContext.Current.CancellationToken);
 
         Assert.True(result.Succeeded, result.Message);
         Assert.Equal(2, result.Value);
@@ -515,7 +521,7 @@ public sealed class SqlManagerServiceOperationTests
         });
 
         var result = await fixture.Service.PurgeTrashAsync(
-            fixture.ConfigPath, null, 30, null, TestContext.Current.CancellationToken);
+            fixture.ConfigPath, null, 30, false, null, TestContext.Current.CancellationToken);
 
         Assert.True(result.Succeeded, result.Message);
         Assert.Equal(1, result.Value);
@@ -535,7 +541,7 @@ public sealed class SqlManagerServiceOperationTests
         });
 
         var result = await fixture.Service.PurgeTrashAsync(
-            fixture.ConfigPath, null, 1, null, TestContext.Current.CancellationToken);
+            fixture.ConfigPath, null, 1, false, null, TestContext.Current.CancellationToken);
 
         Assert.True(result.Succeeded, result.Message);
         Assert.Equal(0, result.Value);
@@ -551,7 +557,7 @@ public sealed class SqlManagerServiceOperationTests
             config.Trash.Add(Trashed("keep-me", DateTimeOffset.UtcNow.AddDays(-90))));
 
         var result = await fixture.Service.PurgeTrashAsync(
-            fixture.ConfigPath, null, -1, null, TestContext.Current.CancellationToken);
+            fixture.ConfigPath, null, -1, false, null, TestContext.Current.CancellationToken);
 
         Assert.False(result.Succeeded);
 
@@ -587,6 +593,37 @@ public sealed class SqlManagerServiceOperationTests
 
         var stored = await fixture.LoadAsync();
         Assert.Equal(0, stored.TrashRetentionDays);
+    }
+
+    [Fact]
+    public async Task PurgeTrashAsync_ValidatesTheWindowEvenWhenTheBinIsEmpty()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+
+        // The bin being empty must not mask a bad request; the same call has to fail either way.
+        foreach (var window in new[] { -1, 0 })
+        {
+            var result = await fixture.Service.PurgeTrashAsync(
+                fixture.ConfigPath, null, window, false, null, TestContext.Current.CancellationToken);
+
+            Assert.False(result.Succeeded);
+        }
+    }
+
+    [Fact]
+    public async Task PurgeTrashAsync_RefusesConflictingTargets()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync(config =>
+        {
+            config.Trash.Add(Trashed("old", DateTimeOffset.UtcNow.AddDays(-90)));
+            config.Trash.Add(Trashed("recent", DateTimeOffset.UtcNow));
+        });
+
+        var result = await fixture.Service.PurgeTrashAsync(
+            fixture.ConfigPath, null, 30, true, null, TestContext.Current.CancellationToken);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(2, (await fixture.LoadAsync()).Trash.Count);
     }
 
     private static TrashEntry Trashed(string displayName, DateTimeOffset deletedAt)

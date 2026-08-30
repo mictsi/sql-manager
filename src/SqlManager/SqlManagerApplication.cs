@@ -225,7 +225,8 @@ internal sealed class SqlManagerApplication
                     await _service.PurgeTrashAsync(
                         options.ConfigPath,
                         options.TrashId,
-                        ResolvePurgeWindow(options),
+                        options.OlderThanDays,
+                        RequirePurgeTarget(options),
                         options.EncryptionPassword,
                         cancellationToken),
                     options,
@@ -398,24 +399,21 @@ internal sealed class SqlManagerApplication
             : options.TrashId!;
 
     /// <summary>
-    /// Emptying the whole bin has to be asked for by name. Without that, a bare 'purge-trash'
-    /// typo would delete every recoverable entry along with the passwords each one holds.
+    /// The service refuses a purge that names no target, but it cannot know the flag names, so
+    /// this repeats the check to say which switch is missing. Emptying the whole bin has to be
+    /// asked for by name: a bare 'purge-trash' must never delete every recoverable entry.
     /// </summary>
-    private static int? ResolvePurgeWindow(CommandOptions options)
+    private static bool RequirePurgeTarget(CommandOptions options)
     {
-        if (!string.IsNullOrWhiteSpace(options.TrashId))
+        if (!options.PurgeAllTrash
+            && options.OlderThanDays is null
+            && string.IsNullOrWhiteSpace(options.TrashId))
         {
-            return null;
-        }
-
-        if (options.PurgeAllTrash)
-        {
-            return null;
-        }
-
-        return options.OlderThanDays
-            ?? throw new UserInputException(
+            throw new UserInputException(
                 "Choose what to delete: --trash-id <id>, --older-than-days <days>, or --all to empty the bin.");
+        }
+
+        return options.PurgeAllTrash;
     }
 
     private static int RequireRetentionDays(CommandOptions options)

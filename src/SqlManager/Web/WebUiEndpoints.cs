@@ -228,7 +228,8 @@ internal sealed class WebUiEndpoints
                     await _service.PurgeTrashAsync(
                         _configPath,
                         WebUiJson.GetString(body, "trashId"),
-                        WebUiJson.GetInt(body, "olderThanDays"),
+                        WebUiJson.GetRequiredIntOrNull(body, "olderThanDays"),
+                        WebUiJson.GetBool(body, "purgeAll") ?? false,
                         Password(),
                         cancellationToken),
                     purged => new { purged });
@@ -236,7 +237,7 @@ internal sealed class WebUiEndpoints
             case "/api/trash/retention":
                 return Ok(await _service.UpdateTrashRetentionAsync(
                     _configPath,
-                    WebUiJson.GetInt(body, "retentionDays") ?? 0,
+                    WebUiJson.GetRequiredIntOrNull(body, "retentionDays") ?? 0,
                     Password(),
                     cancellationToken));
 

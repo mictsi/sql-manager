@@ -142,24 +142,51 @@ internal sealed class SqlManagerService
     /// Deletes trash entries for good. This is the only way anything leaves the trash bin
     /// without being restored, which matters because an entry carries the passwords the config
     /// was holding for whatever was removed. Nothing here runs on its own.
+    ///
+    /// Exactly one target has to be named. Emptying the bin is its own explicit flag rather
+    /// than the absence of a window, so that a missing, unparsable, or zero window can never
+    /// widen into deleting everything.
     /// </summary>
-    /// <param name="trashId">One entry to delete, or null for every entry that qualifies.</param>
-    /// <param name="olderThanDays">Keep entries newer than this many days; null purges regardless of age.</param>
+    /// <param name="trashId">The single entry to delete.</param>
+    /// <param name="olderThanDays">Delete entries older than this many days. Must be at least one.</param>
+    /// <param name="purgeAll">Delete every entry in the bin.</param>
     public Task<OperationResult<int>> PurgeTrashAsync(
         string configPath,
         string? trashId,
         int? olderThanDays,
+        bool purgeAll,
         string? encryptionPassword,
         CancellationToken cancellationToken)
         => ExecuteAsync(async () =>
         {
+            var hasTrashId = !string.IsNullOrWhiteSpace(trashId);
+            var targetCount = (hasTrashId ? 1 : 0) + (olderThanDays.HasValue ? 1 : 0) + (purgeAll ? 1 : 0);
+            if (targetCount == 0)
+            {
+                throw new UserInputException(
+                    "Choose what to delete: a single entry, a retention window, or the whole trash bin.");
+            }
+
+            if (targetCount > 1)
+            {
+                throw new UserInputException(
+                    "Choose only one of: a single entry, a retention window, or the whole trash bin.");
+            }
+
+            // Validated before the config is read, so an empty bin cannot mask a bad request.
+            if (olderThanDays is <= 0)
+            {
+                throw new UserInputException(
+                    "The retention window must be at least one day. Empty the whole trash bin instead to delete everything.");
+            }
+
             var config = await LoadEditableConfigAsync(configPath, encryptionPassword, cancellationToken);
             if (config.Trash.Count == 0)
             {
                 return OperationResult<int>.Success(0, "The trash bin is already empty.");
             }
 
-            if (!string.IsNullOrWhiteSpace(trashId))
+            if (hasTrashId)
             {
                 var entry = config.Trash.FirstOrDefault(item => item.TrashId.Equals(trashId, StringComparison.OrdinalIgnoreCase))
                     ?? throw new UserInputException("Trash item was not found.");
@@ -171,12 +198,7 @@ internal sealed class SqlManagerService
                     $"Deleted '{entry.DisplayName}' from the trash bin for good.");
             }
 
-            if (olderThanDays is < 0)
-            {
-                throw new UserInputException("The retention window cannot be negative.");
-            }
-
-            var doomed = olderThanDays is null or 0
+            var doomed = purgeAll
                 ? config.Trash.ToList()
                 : config.Trash.Where(item => IsOlderThan(item, olderThanDays!.Value)).ToList();
             if (doomed.Count == 0)
@@ -189,7 +211,7 @@ internal sealed class SqlManagerService
             config.Trash = config.Trash.Where(item => !doomed.Contains(item)).ToList();
             await SaveEditableConfigAsync(configPath, config, encryptionPassword, cancellationToken);
 
-            var message = olderThanDays is null or 0
+            var message = purgeAll
                 ? $"Emptied the trash bin, deleting {doomed.Count} entry(ies) for good."
                 : $"Deleted {doomed.Count} trash entry(ies) older than {olderThanDays} day(s) for good.";
             return OperationResult<int>.Success(doomed.Count, message);

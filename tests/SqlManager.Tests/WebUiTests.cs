@@ -265,6 +265,116 @@ public sealed class WebUiEndpointRoutingTests
         Assert.Contains("trash id", result.Message);
     }
 
+    [Theory]
+    [InlineData("{\"olderThanDays\":1.5}")]          // a fraction is not a whole number of days
+    [InlineData("{\"olderThanDays\":3000000000}")]   // and neither is a value past Int32
+    [InlineData("{\"olderThanDays\":\"soon\"}")]
+    public async Task DispatchAsync_RefusesAnUnparsablePurgeWindowInsteadOfEmptyingTheBin(string body)
+    {
+        await WithTrashEndpointsAsync(async (endpoints, configPath, cancellationToken) =>
+        {
+            var (status, result, _) = await endpoints.DispatchAsync(
+                "/api/trash/purge", "POST", body, cancellationToken);
+
+            Assert.Equal(400, status);
+            Assert.False(result.Succeeded);
+
+            var stored = await new ConfigStore().LoadAsync(configPath, cancellationToken);
+            Assert.Equal(2, stored.Trash.Count);
+        });
+    }
+
+    [Theory]
+    [InlineData("{}")]                        // no target named at all
+    [InlineData("{\"trashId\":\"   \"}")]        // a blank id is not a target either
+    [InlineData("{\"olderThanDays\":0}")]          // zero means "keep everything", never "delete everything"
+    [InlineData("{\"purgeAll\":false}")]
+    public async Task DispatchAsync_RefusesAPurgeThatNamesNoTarget(string body)
+    {
+        await WithTrashEndpointsAsync(async (endpoints, configPath, cancellationToken) =>
+        {
+            var (status, result, _) = await endpoints.DispatchAsync(
+                "/api/trash/purge", "POST", body, cancellationToken);
+
+            Assert.Equal(400, status);
+            Assert.False(result.Succeeded);
+
+            var stored = await new ConfigStore().LoadAsync(configPath, cancellationToken);
+            Assert.Equal(2, stored.Trash.Count);
+        });
+    }
+
+    [Fact]
+    public async Task DispatchAsync_EmptiesTheBinOnlyWhenPurgeAllIsAskedFor()
+    {
+        await WithTrashEndpointsAsync(async (endpoints, configPath, cancellationToken) =>
+        {
+            var (status, result, _) = await endpoints.DispatchAsync(
+                "/api/trash/purge", "POST", "{\"purgeAll\":true}", cancellationToken);
+
+            Assert.Equal(200, status);
+            Assert.True(result.Succeeded, result.Message);
+
+            var stored = await new ConfigStore().LoadAsync(configPath, cancellationToken);
+            Assert.Empty(stored.Trash);
+        });
+    }
+
+    [Fact]
+    public async Task DispatchAsync_RefusesConflictingPurgeTargets()
+    {
+        await WithTrashEndpointsAsync(async (endpoints, configPath, cancellationToken) =>
+        {
+            var (status, _, _) = await endpoints.DispatchAsync(
+                "/api/trash/purge", "POST", "{\"purgeAll\":true,\"olderThanDays\":30}", cancellationToken);
+
+            Assert.Equal(400, status);
+            Assert.Equal(2, (await new ConfigStore().LoadAsync(configPath, cancellationToken)).Trash.Count);
+        });
+    }
+
+    private static async Task WithTrashEndpointsAsync(
+        Func<WebUiEndpoints, string, CancellationToken, Task> body)
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var configPath = Path.Combine(Path.GetTempPath(), $"sql-manager-trash-{Guid.NewGuid():N}.json");
+        await new ConfigStore().SaveAsync(
+            configPath,
+            new SqlManagerConfig
+            {
+                SelectedServerName = "1",
+                Trash =
+                [
+                    new TrashEntry
+                    {
+                        TrashId = "old",
+                        DisplayName = "old",
+                        DeletedAtUtc = DateTimeOffset.UtcNow.AddDays(-90).ToString("O")
+                    },
+                    new TrashEntry
+                    {
+                        TrashId = "new",
+                        DisplayName = "new",
+                        DeletedAtUtc = DateTimeOffset.UtcNow.ToString("O")
+                    }
+                ]
+            },
+            cancellationToken);
+
+        using var secret = new ProtectedSessionSecret();
+        try
+        {
+            await body(CreateEndpoints(secret, configPath), configPath, cancellationToken);
+        }
+        finally
+        {
+            if (File.Exists(configPath))
+            {
+                File.Delete(configPath);
+            }
+        }
+    }
+
     [Fact]
     public async Task DispatchAsync_LocksAndUnlocksTheSessionSecret()
     {
