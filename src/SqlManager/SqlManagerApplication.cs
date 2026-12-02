@@ -1679,7 +1679,7 @@ internal sealed class SqlManagerApplication
         var databaseNames = serverConfig.Databases
             .Select(database => database.DatabaseName)
             .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(serverConfig.IdentifierComparer)
             .ToList();
         if (databaseNames.Count == 0)
         {

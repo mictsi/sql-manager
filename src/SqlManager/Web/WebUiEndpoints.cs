@@ -324,7 +324,7 @@ internal sealed class WebUiEndpoints
         }
 
         var database = server.Databases.FirstOrDefault(item =>
-                string.Equals(item.DatabaseName, databaseName, StringComparison.OrdinalIgnoreCase))
+                server.IdentifierComparer.Equals(item.DatabaseName, databaseName))
             ?? throw new UserInputException($"Database '{databaseName}' is not recorded for this connection. Sync it first.");
 
         var userName = WebUiJson.GetString(body, "userName");
@@ -334,7 +334,7 @@ internal sealed class WebUiEndpoints
         }
 
         var user = database.Users.FirstOrDefault(item =>
-                string.Equals(item.Username, userName, StringComparison.OrdinalIgnoreCase))
+                server.IdentifierComparer.Equals(item.Username, userName))
             ?? throw new UserInputException($"User '{userName}' is not recorded in '{database.DatabaseName}'. Sync it first.");
         return History($"User '{user.Username}' in '{database.DatabaseName}'", user.VersionHistory);
     }

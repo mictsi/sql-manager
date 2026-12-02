@@ -20,6 +20,9 @@ internal static class SqlProviders
                 _ => throw new UserInputException($"Unsupported provider '{value}'. Use sqlserver, postgresql, or mysql.")
             };
 
+    public static StringComparer GetIdentifierComparer(string provider)
+        => Normalize(provider) == PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+
     public static string GetDisplayName(string provider)
         => Normalize(provider) switch
         {
@@ -76,6 +79,10 @@ internal sealed class SqlTimeoutConfig
 
 internal sealed class ServerConfig
 {
+    [JsonIgnore]
+    public StringComparer IdentifierComparer => SqlProviders.GetIdentifierComparer(Provider);
+    [JsonIgnore]
+    public bool HasTransientEntryId { get; set; }
     public string EntryId { get; set; } = Guid.NewGuid().ToString("N");
     public string ServerIdentifier { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;

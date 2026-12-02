@@ -286,6 +286,7 @@ internal sealed class ConfigStore
         {
             var server = new ServerConfig
             {
+                EntryId = string.Empty,
                 ServerIdentifier = group.Key,
                 DisplayName = group.Key,
                 ServerName = group.Key,
@@ -428,7 +429,11 @@ internal sealed class ConfigStore
         foreach (var server in config.Servers)
         {
             var existingIdentifier = server.ServerIdentifier;
-            server.EntryId = string.IsNullOrWhiteSpace(server.EntryId) ? Guid.NewGuid().ToString("N") : server.EntryId;
+            if (string.IsNullOrWhiteSpace(server.EntryId))
+            {
+                server.HasTransientEntryId = true;
+                server.EntryId = Guid.NewGuid().ToString("N");
+            }
             server.ServerIdentifier = ServerConnections.NormalizeExistingIdentifier(existingIdentifier, usedIdentifiers);
 
             server.DisplayName = string.IsNullOrWhiteSpace(server.DisplayName) ? server.ServerName : server.DisplayName.Trim();

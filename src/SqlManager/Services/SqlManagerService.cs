@@ -305,7 +305,7 @@ internal sealed class SqlManagerService
                     var database = DeserializeTrashPayload<DatabaseConfig>(trashEntry);
                     var server = ResolveTrashParent(config, trashEntry)
                         ?? throw new UserInputException($"Server '{trashEntry.ParentServerName}' must exist before this database can be restored.");
-                    if (server.Databases.Any(candidate => candidate.DatabaseName.Equals(database.DatabaseName, StringComparison.OrdinalIgnoreCase)))
+                    if (server.Databases.Any(candidate => server.IdentifierComparer.Equals(candidate.DatabaseName, database.DatabaseName)))
                     {
                         throw new UserInputException($"Database '{database.DatabaseName}' already exists in the config.");
                     }
@@ -320,13 +320,13 @@ internal sealed class SqlManagerService
                     var server = ResolveTrashParent(config, trashEntry)
                         ?? throw new UserInputException($"Server '{trashEntry.ParentServerName}' must exist before this user can be restored.");
                     var database = string.IsNullOrEmpty(trashEntry.ParentDatabaseEntryId)
-                        ? server.Databases.FirstOrDefault(candidate => candidate.DatabaseName.Equals(trashEntry.ParentDatabaseName, StringComparison.OrdinalIgnoreCase) && PredatesDeletion(candidate.VersionHistory, trashEntry))
+                        ? server.Databases.FirstOrDefault(candidate => server.IdentifierComparer.Equals(candidate.DatabaseName, trashEntry.ParentDatabaseName) && PredatesDeletion(candidate.VersionHistory, trashEntry))
                         : server.Databases.FirstOrDefault(candidate => candidate.EntryId == trashEntry.ParentDatabaseEntryId);
                     if (database is null)
                     {
                         throw new UserInputException($"The original database '{trashEntry.ParentDatabaseName}' must exist before this user can be restored.");
                     }
-                    if (database.Users.Any(candidate => candidate.Username.Equals(user.Username, StringComparison.OrdinalIgnoreCase)))
+                    if (database.Users.Any(candidate => server.IdentifierComparer.Equals(candidate.Username, user.Username)))
                     {
                         throw new UserInputException($"User '{user.Username}' already exists in database '{database.DatabaseName}'.");
                     }
@@ -613,7 +613,7 @@ internal sealed class SqlManagerService
             foreach (var databaseName in databaseNames)
             {
                 var isNewDatabase = !serverConfig.Databases.Any(database =>
-                    database.DatabaseName.Equals(databaseName, StringComparison.OrdinalIgnoreCase));
+                    serverConfig.IdentifierComparer.Equals(database.DatabaseName, databaseName));
                 var databaseConfig = GetOrCreateDatabase(serverConfig, databaseName);
                 if (isNewDatabase)
                 {
@@ -625,8 +625,8 @@ internal sealed class SqlManagerService
                 foreach (var userRow in userRows)
                 {
                     var isNewUser = !databaseConfig.Users.Any(user =>
-                        user.Username.Equals(userRow.UserName, StringComparison.OrdinalIgnoreCase));
-                    var userConfig = GetOrCreateUser(databaseConfig, userRow.UserName);
+                        serverConfig.IdentifierComparer.Equals(user.Username, userRow.UserName));
+                    var userConfig = GetOrCreateUser(serverConfig, databaseConfig, userRow.UserName);
                     var roles = SplitRoleList(userRow.Roles);
                     var rolesChanged = !userConfig.Roles.SequenceEqual(roles, StringComparer.OrdinalIgnoreCase);
 
@@ -648,7 +648,7 @@ internal sealed class SqlManagerService
                 // A user the server no longer reports is recoverable from the trash bin, which
                 // matters because the config is the only place its password is written down.
                 var vanishedUsers = databaseConfig.Users
-                    .Where(user => !userRows.Any(row => row.UserName.Equals(user.Username, StringComparison.OrdinalIgnoreCase)))
+                    .Where(user => !userRows.Any(row => serverConfig.IdentifierComparer.Equals(row.UserName, user.Username)))
                     .Select(user => user.Username)
                     .ToList();
                 foreach (var vanishedUser in vanishedUsers)
@@ -659,7 +659,7 @@ internal sealed class SqlManagerService
             }
 
             var vanishedDatabases = serverConfig.Databases
-                .Where(database => !databaseNames.Contains(database.DatabaseName, StringComparer.OrdinalIgnoreCase))
+                .Where(database => !databaseNames.Contains(database.DatabaseName, serverConfig.IdentifierComparer))
                 .Select(database => database.DatabaseName)
                 .ToList();
             foreach (var vanishedDatabase in vanishedDatabases)
@@ -952,7 +952,7 @@ END
 
             var serverConfig = GetOrCreateServer(context);
             var databaseConfig = GetOrCreateDatabase(serverConfig, databaseName);
-            var userConfig = GetOrCreateUser(databaseConfig, userName);
+            var userConfig = GetOrCreateUser(serverConfig, databaseConfig, userName);
             userConfig.Password = resolvedPassword.Password;
             userConfig.Roles = roles.ToList();
             userConfig.ConnectionString = BuildConnectionString(context, databaseName, userName, resolvedPassword.Password);
@@ -1035,8 +1035,7 @@ END
             {
                 if (assignment.Roles.Count == 0)
                 {
-                    var dropUserQuery = BuildRemoveDatabaseUserQuery(context, assignment.DatabaseName, userName);
-                    await ExecuteNonQueryAsync(context, adminPassword, dropUserQuery, GetAdministrativeExecutionDatabase(context, assignment.DatabaseName), cancellationToken);
+                    await RemoveDatabaseUserAsync(context, adminPassword, assignment.DatabaseName, userName, cancellationToken);
                     SoftDeleteUsersFromConfigDatabases(context.Config, serverConfig, userName, [assignment.DatabaseName], options.EncryptionPassword);
                     continue;
                 }
@@ -1045,7 +1044,7 @@ END
                 await ExecuteNonQueryAsync(context, adminPassword, syncQuery, GetAdministrativeExecutionDatabase(context, assignment.DatabaseName), cancellationToken);
 
                 var databaseConfig = GetOrCreateDatabase(serverConfig, assignment.DatabaseName);
-                var userConfig = GetOrCreateUser(databaseConfig, userName);
+                var userConfig = GetOrCreateUser(serverConfig, databaseConfig, userName);
                 userConfig.Password = passwordForConfig;
                 userConfig.Roles = assignment.Roles.ToList();
                 userConfig.ConnectionString = BuildConnectionString(context, assignment.DatabaseName, userName, passwordForConfig);
@@ -1084,7 +1083,7 @@ END
 
             var serverConfig = GetOrCreateServer(context);
             var databaseConfig = GetOrCreateDatabase(serverConfig, databaseName);
-            var userConfig = GetOrCreateUser(databaseConfig, userName);
+            var userConfig = GetOrCreateUser(serverConfig, databaseConfig, userName);
             userConfig.Roles = userConfig.Roles.Concat(roles).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             userConfig.ConnectionString = BuildConnectionString(context, databaseName, userName, userConfig.Password);
             AddVersion(userConfig.VersionHistory, $"Roles added: {string.Join(", ", roles)}.", BuildUserVersionDetails(serverConfig, databaseConfig, userConfig));
@@ -1113,7 +1112,7 @@ END
 
             var serverConfig = GetOrCreateServer(context);
             var databaseConfig = GetOrCreateDatabase(serverConfig, databaseName);
-            var userConfig = GetOrCreateUser(databaseConfig, userName);
+            var userConfig = GetOrCreateUser(serverConfig, databaseConfig, userName);
             userConfig.Roles = userConfig.Roles.Except(roles, StringComparer.OrdinalIgnoreCase).ToList();
             userConfig.ConnectionString = BuildConnectionString(context, databaseName, userName, userConfig.Password);
             AddVersion(userConfig.VersionHistory, $"Roles removed: {string.Join(", ", roles)}.", BuildUserVersionDetails(serverConfig, databaseConfig, userConfig));
@@ -1171,33 +1170,38 @@ END
             var userName = Require(options.UserName, "RemoveUser requires UserName.");
 
             var removeServerLogin = options.RemoveServerLogin || options.RemovalScope is RemovalScope.Server or RemovalScope.Both;
-            var selectedDatabases = removeServerLogin
-                ? await LoadServerDatabaseNamesAsync(context, adminPassword, cancellationToken)
-                : GetRequestedDatabaseNames(options, requireOne: options.RemovalScope == RemovalScope.Database, "DatabaseName is required when RemovalScope is Database.");
+            // SQL Server keeps database principals separately from logins. PostgreSQL and
+            // MySQL remove the account's memberships and grants when the account is dropped.
+            IReadOnlyList<string> selectedDatabases = [];
+            if (!removeServerLogin)
+            {
+                selectedDatabases = GetRequestedDatabaseNames(options, context.Provider);
+            }
+            else if (IsSqlServer(context.Provider))
+            {
+                selectedDatabases = await LoadServerDatabaseNamesAsync(context, adminPassword, cancellationToken);
+            }
 
             foreach (var databaseName in selectedDatabases)
             {
-                var dropUserQuery = BuildRemoveDatabaseUserQuery(context, databaseName, userName);
-                await ExecuteNonQueryAsync(context, adminPassword, dropUserQuery, GetAdministrativeExecutionDatabase(context, databaseName), cancellationToken);
+                await RemoveDatabaseUserAsync(context, adminPassword, databaseName, userName, cancellationToken);
             }
 
             var serverConfig = GetOrCreateServer(context);
-            if (selectedDatabases.Count > 0)
-            {
-                SoftDeleteUsersFromConfigDatabases(context.Config, serverConfig, userName, selectedDatabases, options.EncryptionPassword);
-            }
-
             if (removeServerLogin)
             {
                 var dropLoginQuery = BuildDropLoginQuery(context, userName);
                 await ExecuteNonQueryAsync(context, adminPassword, dropLoginQuery, context.AdminDatabase, cancellationToken);
             }
 
+            var removedFrom = removeServerLogin && !IsSqlServer(context.Provider) ? null : selectedDatabases;
+            SoftDeleteUsersFromConfigDatabases(context.Config, serverConfig, userName, removedFrom, options.EncryptionPassword);
+
             context.Config.SelectedServerName = context.ServerIdentifier;
             await SaveEditableConfigAsync(options.ConfigPath, context.Config, options.EncryptionPassword, cancellationToken);
 
             var scopeMessage = removeServerLogin
-                ? $"Removed '{userName}' from selected databases and dropped the server login."
+                ? $"Removed '{userName}' and its server login."
                 : $"Removed '{userName}' from {selectedDatabases.Count} database(s).";
             return OperationResult.Success(scopeMessage);
         });
@@ -1236,7 +1240,7 @@ END
             UpdateUserPasswordInConfig(serverConfig, userName, newPassword);
             foreach (var database in serverConfig.Databases)
             {
-                foreach (var user in database.Users.Where(candidate => candidate.Username.Equals(userName, StringComparison.OrdinalIgnoreCase)))
+                foreach (var user in database.Users.Where(candidate => serverConfig.IdentifierComparer.Equals(candidate.Username, userName)))
                 {
                     AddVersion(user.VersionHistory, "Password updated.", BuildUserVersionDetails(serverConfig, database, user));
                 }
@@ -1548,6 +1552,7 @@ END
             Servers = source.Servers.Select(server => new ServerConfig
             {
                 EntryId = server.EntryId,
+                HasTransientEntryId = server.HasTransientEntryId,
                 ServerIdentifier = server.ServerIdentifier,
                 DisplayName = server.DisplayName,
                 ServerName = server.ServerName,
@@ -2212,7 +2217,7 @@ END
 
     private static DatabaseConfig GetOrCreateDatabase(ServerConfig server, string databaseName)
     {
-        var database = server.Databases.FirstOrDefault(item => item.DatabaseName.Equals(databaseName, StringComparison.OrdinalIgnoreCase));
+        var database = server.Databases.FirstOrDefault(item => server.IdentifierComparer.Equals(item.DatabaseName, databaseName));
         if (database is null)
         {
             database = new DatabaseConfig { DatabaseName = databaseName };
@@ -2222,9 +2227,9 @@ END
         return database;
     }
 
-    private static UserConfig GetOrCreateUser(DatabaseConfig database, string userName)
+    private static UserConfig GetOrCreateUser(ServerConfig server, DatabaseConfig database, string userName)
     {
-        var user = database.Users.FirstOrDefault(item => item.Username.Equals(userName, StringComparison.OrdinalIgnoreCase));
+        var user = database.Users.FirstOrDefault(item => server.IdentifierComparer.Equals(item.Username, userName));
         if (user is null)
         {
             user = new UserConfig { Username = userName };
@@ -2244,12 +2249,12 @@ END
         foreach (var database in serverConfig.Databases)
         {
             if (!string.IsNullOrWhiteSpace(databaseName)
-                && !database.DatabaseName.Equals(databaseName, StringComparison.OrdinalIgnoreCase))
+                && !serverConfig.IdentifierComparer.Equals(database.DatabaseName, databaseName))
             {
                 continue;
             }
 
-            var password = database.Users.FirstOrDefault(user => user.Username.Equals(userName, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(user.Password))?.Password;
+            var password = database.Users.FirstOrDefault(user => serverConfig.IdentifierComparer.Equals(user.Username, userName) && !string.IsNullOrWhiteSpace(user.Password))?.Password;
             if (!string.IsNullOrWhiteSpace(password))
             {
                 return password;
@@ -2285,7 +2290,7 @@ END
 
     private void SoftDeleteDatabase(SqlManagerConfig config, ServerConfig server, string databaseName, string? encryptionPassword)
     {
-        var database = server.Databases.FirstOrDefault(candidate => candidate.DatabaseName.Equals(databaseName, StringComparison.OrdinalIgnoreCase));
+        var database = server.Databases.FirstOrDefault(candidate => server.IdentifierComparer.Equals(candidate.DatabaseName, databaseName));
         if (database is null)
         {
             return;
@@ -2293,7 +2298,7 @@ END
 
         AddVersion(database.VersionHistory, "Moved to trash.", BuildDatabaseVersionDetails(server, database));
         config.Trash.Add(CreateTrashEntry(TrashEntryTypeDatabase, database.EntryId, database.DatabaseName, ServerConnections.GetIdentifier(server), string.Empty, BuildDatabaseVersionDetails(server, database), SerializeTrashPayload(database), database.VersionHistory, server.EntryId));
-        server.Databases = server.Databases.Where(candidate => !candidate.DatabaseName.Equals(databaseName, StringComparison.OrdinalIgnoreCase)).ToList();
+        server.Databases = server.Databases.Where(candidate => !server.IdentifierComparer.Equals(candidate.DatabaseName, databaseName)).ToList();
     }
 
     private void SoftDeleteUsersFromConfigDatabases(SqlManagerConfig config, ServerConfig server, string userName, IReadOnlyCollection<string>? databaseNames, string? encryptionPassword)
@@ -2301,20 +2306,19 @@ END
         foreach (var database in server.Databases)
         {
             if (databaseNames is not null
-                && databaseNames.Count > 0
-                && !databaseNames.Contains(database.DatabaseName, StringComparer.OrdinalIgnoreCase))
+                && !databaseNames.Contains(database.DatabaseName, server.IdentifierComparer))
             {
                 continue;
             }
 
-            var removedUsers = database.Users.Where(user => user.Username.Equals(userName, StringComparison.OrdinalIgnoreCase)).ToList();
+            var removedUsers = database.Users.Where(user => server.IdentifierComparer.Equals(user.Username, userName)).ToList();
             foreach (var user in removedUsers)
             {
                 AddVersion(user.VersionHistory, "Moved to trash.", BuildUserVersionDetails(server, database, user));
                 config.Trash.Add(CreateTrashEntry(TrashEntryTypeUser, user.EntryId, user.Username, ServerConnections.GetIdentifier(server), database.DatabaseName, BuildUserVersionDetails(server, database, user), SerializeTrashPayload(user), user.VersionHistory, server.EntryId, database.EntryId));
             }
 
-            database.Users = database.Users.Where(user => !user.Username.Equals(userName, StringComparison.OrdinalIgnoreCase)).ToList();
+            database.Users = database.Users.Where(user => !server.IdentifierComparer.Equals(user.Username, userName)).ToList();
         }
     }
 
@@ -2338,7 +2342,7 @@ END
     {
         foreach (var database in server.Databases)
         {
-            foreach (var user in database.Users.Where(user => user.Username.Equals(userName, StringComparison.OrdinalIgnoreCase)))
+            foreach (var user in database.Users.Where(user => server.IdentifierComparer.Equals(user.Username, userName)))
             {
                 user.Password = password;
                 user.ConnectionString = BuildConnectionString(server, database.DatabaseName, userName, password);
@@ -2579,7 +2583,7 @@ END
         }
     }
 
-    private static List<string> GetRequestedDatabaseNames(CommandOptions options, bool requireOne, string errorMessage)
+    private static List<string> GetRequestedDatabaseNames(CommandOptions options, string provider)
     {
         var databaseNames = options.DatabaseNames.Count > 0
             ? options.DatabaseNames
@@ -2589,12 +2593,12 @@ END
 
         var normalized = databaseNames
             .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(SqlProviders.GetIdentifierComparer(provider))
             .ToList();
 
-        if (requireOne && normalized.Count == 0)
+        if (options.RemovalScope == RemovalScope.Database && normalized.Count == 0)
         {
-            throw new UserInputException(errorMessage);
+            throw new UserInputException("DatabaseName is required when RemovalScope is Database.");
         }
 
         return normalized;
@@ -2761,6 +2765,23 @@ END
         return $"REVOKE ALL PRIVILEGES ON {BuildMySqlDatabaseScope(databaseName)} FROM {QuoteMySqlAccount(userName)};";
     }
 
+    private async Task RemoveDatabaseUserAsync(ResolvedServerContext context, string adminPassword, string databaseName, string userName, CancellationToken cancellationToken)
+    {
+        var query = BuildRemoveDatabaseUserQuery(context, databaseName, userName);
+        try
+        {
+            await ExecuteNonQueryAsync(context, adminPassword, query, GetAdministrativeExecutionDatabase(context, databaseName), cancellationToken);
+        }
+        catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.UndefinedObject)
+        {
+            // A database that has never been assigned has no managed owner role to revoke.
+        }
+        catch (MySqlException exception) when (exception.ErrorCode == MySqlErrorCode.NonExistingGrant)
+        {
+            // The grant may already be absent when the role editor submits an unchecked database.
+        }
+    }
+
     private static string BuildRemoveDatabaseUserQuery(ResolvedServerContext context, string databaseName, string userName)
     {
         if (IsSqlServer(context.Provider))
@@ -2770,15 +2791,8 @@ END
 
         if (IsPostgreSql(context.Provider))
         {
-            var roleMap = GetPostgreSqlManagedRoleMap(databaseName);
-            var query = new StringBuilder();
-            query.AppendLine($"DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {QuotePostgreSqlLiteral(userName)}) THEN");
-            foreach (var managedRole in roleMap.Values)
-            {
-                query.AppendLine($"    REVOKE {QuotePostgreSqlIdentifier(managedRole)} FROM {QuotePostgreSqlIdentifier(userName)};");
-            }
-            query.AppendLine("END IF; END $$;");
-            return query.ToString();
+            var managedRole = GetPostgreSqlManagedRoleMap(databaseName)["db_owner"];
+            return $"REVOKE {QuotePostgreSqlIdentifier(managedRole)} FROM {QuotePostgreSqlIdentifier(userName)};";
         }
 
         return $"REVOKE ALL PRIVILEGES ON {BuildMySqlDatabaseScope(databaseName)} FROM {QuoteMySqlAccount(userName)};";

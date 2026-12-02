@@ -355,7 +355,7 @@
     catch (err) { /* storage can be unavailable; the choice just stops surviving a reload. */ }
   }
 
-  state.databaseByServer = readSession("smDatabases", {});
+  state.databaseByServer = readSession("smDatabasesV2", {});
   state.queryHistory = readSession("smQueries", []);
 
   function $(id) { return document.getElementById(id); }
@@ -612,24 +612,35 @@
     ].filter(Boolean).join(" · ");
   }
 
+  function serverKey(server) {
+    return server ? JSON.stringify([
+      server.entryId, server.version, server.serverIdentifier, server.provider, server.serverName,
+      server.port, server.adminDatabase, server.adminUsername, server.sqlServerTrustMode,
+      server.postgreSqlSslMode, server.postgreSqlPooling, server.mySqlSslMode, server.mySqlPooling,
+      server.mySqlAllowPublicKeyRetrieval, server.connectionTimeoutSeconds, server.commandTimeoutSeconds
+    ]) : "";
+  }
+
   // A live listing is the truth; the config records fill the gap before anyone has connected.
   function knownDatabases(server) {
     var names = [];
     var seen = Object.create(null);
     function add(name) {
-      if (!name || seen[name.toLowerCase()]) { return; }
-      seen[name.toLowerCase()] = true;
+      if (!name) { return; }
+      var key = server.provider === "postgresql" ? name : name.toLowerCase();
+      if (seen[key]) { return; }
+      seen[key] = true;
       names.push(name);
     }
-    (state.databaseCache[server.serverIdentifier] || []).forEach(add);
+    (state.databaseCache[serverKey(server)] || []).forEach(add);
     (server.databases || []).forEach(function (database) { add(database.databaseName); });
     names.sort(function (a, b) { return a.localeCompare(b); });
     return names;
   }
 
-  function forgetDatabases(serverIdentifier) {
-    delete state.databaseCache[serverIdentifier];
-    delete state.databaseFetched[serverIdentifier];
+  function forgetDatabases(key) {
+    delete state.databaseCache[key];
+    delete state.databaseFetched[key];
   }
 
   function chooseDatabase(name) {
@@ -639,9 +650,9 @@
 
   function rememberDatabase() {
     if (state.serverId) {
-      if ((state.databaseByServer[state.serverId] || "") !== currentDatabase()) { clearResults(); }
-      state.databaseByServer[state.serverId] = currentDatabase();
-      writeSession("smDatabases", state.databaseByServer);
+      if ((state.databaseByServer[state.connectionKey] || "") !== currentDatabase()) { clearResults(); }
+      state.databaseByServer[state.connectionKey] = currentDatabase();
+      writeSession("smDatabasesV2", state.databaseByServer);
     }
     renderSummary();
     renderScopes();
@@ -699,7 +710,7 @@
   function renderContext() {
     state.serverId = resolveServerId();
     var server = selectedServer();
-    var key = server ? JSON.stringify([state.serverId, server.provider, server.serverName, server.port, server.adminUsername]) : "";
+    var key = serverKey(server);
     var changed = key !== state.connectionKey;
     if (changed) {
       state.connectionKey = key;
@@ -735,7 +746,7 @@
 
     // Never yank the field out from under someone mid-edit.
     if (changed || document.activeElement !== input) {
-      input.value = server ? (state.databaseByServer[state.serverId] || "") : "";
+      input.value = server ? (state.databaseByServer[state.connectionKey] || "") : "";
     }
 
     renderHealth();
@@ -744,16 +755,18 @@
   }
 
   async function loadDatabases(quiet) {
-    var serverIdentifier = state.serverId;
-    if (!serverIdentifier) {
+    var key = state.connectionKey;
+    if (!key) {
       if (!quiet) { toast({ message: "Select a connection first." }, false); }
       return;
     }
 
-    state.databaseFetched[serverIdentifier] = true;
+    var request = {};
+    state.databaseFetched[key] = request;
     var payload = await api("/api/databases", scoped({}), { quiet: quiet, label: "list databases" });
+    if (state.databaseFetched[key] !== request) { return; }
     if (payload && payload.success && payload.data) {
-      state.databaseCache[serverIdentifier] = payload.data.databases || [];
+      state.databaseCache[key] = payload.data.databases || [];
       renderContext();
     }
   }
@@ -762,7 +775,7 @@
 
   function renderHealth() {
     var pill = $("healthPill");
-    var health = state.health[state.serverId];
+    var health = state.health[state.connectionKey];
     pill.hidden = !state.serverId;
     if (!health) {
       pill.className = "pill";
@@ -782,14 +795,17 @@
     pill.title = health.message;
   }
 
-  async function testConnection(quiet) {
-    var serverIdentifier = state.serverId;
-    if (!serverIdentifier) { return false; }
+  async function testConnection(quiet, server) {
+    server = server || selectedServer();
+    if (!server) { return false; }
 
-    state.health[serverIdentifier] = { state: "checking" };
+    var key = serverKey(server);
+    var request = { state: "checking" };
+    state.health[key] = request;
     renderHealth();
-    var payload = await api("/api/servers/test", scoped({}), { quiet: quiet, label: "test connection" });
-    state.health[serverIdentifier] = {
+    var payload = await api("/api/servers/test", scoped({ serverIdentifier: server.serverIdentifier }), { quiet: quiet, label: "test connection" });
+    if (state.health[key] !== request) { return false; }
+    state.health[key] = {
       state: payload && payload.success ? "ok" : "failed",
       elapsed: payload ? payload.elapsedMs : 0,
       message: payload ? payload.message : "No response."
@@ -802,9 +818,9 @@
   // three clicks later. A failed test also spares the database listing a pointless retry.
   async function ensureConnectionChecked() {
     var server = selectedServer();
-    if (!server || state.health[state.serverId]) { return; }
+    if (!server || state.health[state.connectionKey]) { return; }
     var reachable = await testConnection(true);
-    if (!reachable || server.serverIdentifier !== state.serverId) { return; }
+    if (!reachable || serverKey(server) !== state.connectionKey) { return; }
     await ensureDatabases();
   }
 
@@ -812,7 +828,7 @@
   // stall on a listing nobody asked for.
   function ensureDatabases() {
     var server = selectedServer();
-    if (!server || state.databaseFetched[state.serverId] || knownDatabases(server).length) { return; }
+    if (!server || state.databaseFetched[state.connectionKey] || knownDatabases(server).length) { return; }
     return loadDatabases(true);
   }
 
@@ -1261,20 +1277,12 @@
             });
           } }),
           el("button", { class: "act ghost", text: "Test", onclick: function (e) {
-            runButton(e.target, async function () {
-              var payload = await api("/api/servers/test", scoped({ serverIdentifier: server.serverIdentifier }), { label: "test connection" });
-              state.health[server.serverIdentifier] = {
-                state: payload && payload.success ? "ok" : "failed",
-                elapsed: payload ? payload.elapsedMs : 0,
-                message: payload ? payload.message : "No response."
-              };
-              renderHealth();
-            });
+            runButton(e.target, function () { return testConnection(false, server); });
           } }),
           el("button", { class: "act ghost", text: "Sync", onclick: function (e) {
             runButton(e.target, async function () {
               var payload = await api("/api/servers/sync", scoped({ serverIdentifier: server.serverIdentifier }), { label: "sync connection" });
-              if (payload && payload.success) { forgetDatabases(server.serverIdentifier); }
+              if (payload && payload.success) { forgetDatabases(serverKey(server)); }
               await refresh();
             });
           } }),
@@ -1466,7 +1474,7 @@
       }
 
       var payload = await api(action.endpoint, action.scoped ? scoped(body) : body, { label: action.title.toLowerCase() });
-      if (payload && payload.success && action.invalidates) { forgetDatabases(state.serverId); }
+      if (payload && payload.success && action.invalidates) { forgetDatabases(connectionKey); }
       return payload;
     }, action.submit, action.rebuild ? { field: "provider", build: action.rebuild } : null);
   }
@@ -1543,8 +1551,9 @@
           el("button", { class: "act danger", text: "Drop", onclick: function (e) {
             if (!confirm("Drop database '" + name + "'? The config keeps a trash entry, the server does not.")) { return; }
             runButton(e.target, async function () {
+              var key = state.connectionKey;
               var result = await api("/api/databases/remove", scoped({ databaseName: name }), { label: "remove database" });
-              if (result && result.success) { forgetDatabases(state.serverId); await refresh(); }
+              if (result && result.success) { forgetDatabases(key); await refresh(); }
             });
           } })
         ];
@@ -1699,7 +1708,7 @@
         var payload = await fetchResult(button.dataset.post, {}, { label: button.textContent.toLowerCase() });
         if (!payload || !payload.success || !payload.data) { return; }
         if (button.dataset.render === "databases") {
-          state.databaseCache[state.serverId] = payload.data.databases || [];
+          state.databaseCache[state.connectionKey] = payload.data.databases || [];
           renderContext();
           renderDatabaseList(payload);
           return;
@@ -1810,7 +1819,7 @@
   $("ctxDatabase").addEventListener("change", rememberDatabase);
   $("reloadDatabasesBtn").addEventListener("click", function (e) {
     runButton(e.target, function () {
-      forgetDatabases(state.serverId);
+      forgetDatabases(state.connectionKey);
       return loadDatabases(false);
     });
   });

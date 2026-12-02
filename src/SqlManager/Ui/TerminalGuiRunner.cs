@@ -2009,9 +2009,9 @@ internal sealed class TerminalGuiRunner
         }
 
         var existingDatabases = server.Databases
-            .Where(database => database.Users.Any(user => user.Username.Equals(userName, StringComparison.OrdinalIgnoreCase)))
+            .Where(database => database.Users.Any(user => server.IdentifierComparer.Equals(user.Username, userName)))
             .Select(database => database.DatabaseName)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .ToHashSet(server.IdentifierComparer);
 
         var adminUserField = CreateTextField(server.AdminUsername);
         var adminPasswordField = CreateSecretField(server.AdminPassword);
@@ -2581,9 +2581,9 @@ internal sealed class TerminalGuiRunner
     private void ShowUserEntryDialog(ServerConfig server, string databaseName, DatabaseUserRow row)
     {
         var trackedUser = server.Databases
-            .FirstOrDefault(database => database.DatabaseName.Equals(databaseName, StringComparison.OrdinalIgnoreCase))?
+            .FirstOrDefault(database => server.IdentifierComparer.Equals(database.DatabaseName, databaseName))?
             .Users
-            .FirstOrDefault(user => user.Username.Equals(row.UserName, StringComparison.OrdinalIgnoreCase));
+            .FirstOrDefault(user => server.IdentifierComparer.Equals(user.Username, row.UserName));
         var details = BuildUserEntryDetails(server, databaseName, row, trackedUser);
 
         var showPasswordButton = new Button { Text = "Show Password" };
@@ -2668,7 +2668,7 @@ internal sealed class TerminalGuiRunner
         var items = orderedDatabaseNames
             .Select(name =>
             {
-                var database = server.Databases.FirstOrDefault(candidate => candidate.DatabaseName.Equals(name, StringComparison.OrdinalIgnoreCase));
+                var database = server.Databases.FirstOrDefault(candidate => server.IdentifierComparer.Equals(candidate.DatabaseName, name));
                 return database is null
                     ? $"{name} | users: <not tracked>"
                     : $"{name} | users: {database.Users.Count}";
@@ -2687,7 +2687,7 @@ internal sealed class TerminalGuiRunner
 
     private void ShowDatabaseEntryDialog(ServerConfig server, string databaseName)
     {
-        var database = server.Databases.FirstOrDefault(candidate => candidate.DatabaseName.Equals(databaseName, StringComparison.OrdinalIgnoreCase));
+        var database = server.Databases.FirstOrDefault(candidate => server.IdentifierComparer.Equals(candidate.DatabaseName, databaseName));
         var details = string.Join(Environment.NewLine,
         [
             $"Server: {server.ServerName}",
@@ -3009,7 +3009,7 @@ internal sealed class TerminalGuiRunner
         var databaseNames = server.Databases
             .Select(database => database.DatabaseName)
             .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(server.IdentifierComparer)
             .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
             .ToList();
         if (databaseNames.Count == 0)
@@ -3034,10 +3034,10 @@ internal sealed class TerminalGuiRunner
     private string? PromptKnownUserName(ServerConfig server, string title, string? databaseName = null)
     {
         var userNames = server.Databases
-            .Where(database => string.IsNullOrWhiteSpace(databaseName) || database.DatabaseName.Equals(databaseName, StringComparison.OrdinalIgnoreCase))
+            .Where(database => string.IsNullOrWhiteSpace(databaseName) || server.IdentifierComparer.Equals(database.DatabaseName, databaseName))
             .SelectMany(database => database.Users.Select(user => user.Username))
             .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(server.IdentifierComparer)
             .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
             .ToList();
         if (userNames.Count == 0)
@@ -3061,9 +3061,9 @@ internal sealed class TerminalGuiRunner
 
     private static string GetConfiguredUserPassword(ServerConfig server, string databaseName, string userName)
         => server.Databases
-            .FirstOrDefault(database => database.DatabaseName.Equals(databaseName, StringComparison.OrdinalIgnoreCase))?
+            .FirstOrDefault(database => server.IdentifierComparer.Equals(database.DatabaseName, databaseName))?
             .Users
-            .FirstOrDefault(user => user.Username.Equals(userName, StringComparison.OrdinalIgnoreCase))?
+            .FirstOrDefault(user => server.IdentifierComparer.Equals(user.Username, userName))?
             .Password
             ?? string.Empty;
 
@@ -3832,7 +3832,7 @@ internal sealed class TerminalGuiRunner
 
     private static Dictionary<string, HashSet<string>> BuildRoleLookup(ServerConfig server, string? userName)
     {
-        var lookup = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var lookup = new Dictionary<string, HashSet<string>>(server.IdentifierComparer);
         if (string.IsNullOrWhiteSpace(userName))
         {
             return lookup;
@@ -3840,7 +3840,7 @@ internal sealed class TerminalGuiRunner
 
         foreach (var database in server.Databases)
         {
-            var user = database.Users.FirstOrDefault(candidate => candidate.Username.Equals(userName, StringComparison.OrdinalIgnoreCase));
+            var user = database.Users.FirstOrDefault(candidate => server.IdentifierComparer.Equals(candidate.Username, userName));
             if (user is null)
             {
                 continue;

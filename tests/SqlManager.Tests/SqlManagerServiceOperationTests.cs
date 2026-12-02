@@ -401,6 +401,53 @@ public sealed class SqlManagerServiceOperationTests
         Assert.Equal("reader-password", Assert.Single(database.Users).Password);
     }
 
+    [Theory]
+    [InlineData(SqlProviders.PostgreSql, true)]
+    [InlineData(SqlProviders.SqlServer, false)]
+    public async Task RestoreDatabase_UsesTheProvidersIdentifierComparison(string provider, bool shouldRestore)
+    {
+        await using var fixture = await ConfigFixture.CreateAsync(config =>
+        {
+            var server = config.Servers[0];
+            server.Provider = provider;
+            config.Trash.Add(new TrashEntry
+            {
+                TrashId = "restore-database",
+                ParentServerEntryId = server.EntryId,
+                EntryType = "database",
+                PayloadJson = """{"DatabaseName":"LABDB"}"""
+            });
+        });
+
+        var result = await fixture.Service.RestoreTrashItemAsync(
+            fixture.ConfigPath, "restore-database", null, TestContext.Current.CancellationToken);
+
+        Assert.Equal(shouldRestore, result.Succeeded);
+        var config = await fixture.LoadAsync();
+        Assert.Equal(shouldRestore, config.Servers[0].Databases.Any(db => db.DatabaseName == "LABDB"));
+        Assert.Contains(config.Servers[0].Databases, db => db.DatabaseName == "LabDB");
+    }
+
+    [Fact]
+    public async Task RemoveServerLogin_RemovesSqlServerDatabasePrincipalsBeforeDroppingTheLogin()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        fixture.Gateway.DatabaseNames = ["LabDB"];
+        var result = await fixture.Service.RemoveUserAsync(fixture.Options(CommandKind.RemoveUser, options =>
+        {
+            options.RemovalScope = RemovalScope.Server;
+            options.UserName = "lab_reader";
+        }), TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Collection(fixture.Gateway.NonQueries,
+            command => Assert.Contains("DROP USER [lab_reader]", command.Query),
+            command => Assert.Contains("DROP LOGIN [lab_reader]", command.Query));
+        var stored = await fixture.LoadAsync();
+        Assert.Empty(stored.Servers[0].Databases[0].Users);
+        Assert.Equal("lab_reader", Assert.Single(stored.Trash).DisplayName);
+    }
+
     [Fact]
     public async Task SyncServerAsync_MovesAUserTheServerNoLongerReportsToTheTrash()
     {

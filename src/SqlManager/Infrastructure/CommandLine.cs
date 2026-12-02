@@ -404,7 +404,7 @@ internal static class CommandLineParser
 
         return values
             .Where(value => !string.IsNullOrWhiteSpace(value))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(StringComparer.Ordinal)
             .ToList()
             .AsReadOnly();
     }
