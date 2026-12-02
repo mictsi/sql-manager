@@ -109,19 +109,23 @@ internal sealed class ParsedArguments
 
 internal static class CommandLineParser
 {
-    private static readonly HashSet<string> KnownOptions = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> ValueOptions = new(StringComparer.OrdinalIgnoreCase)
     {
-        "access", "action", "admindatabase", "adminpassword", "adminuser", "adminusername", "all",
-        "allowpublickey", "allowpublickeyretrieval", "alltrash", "commandtimeout", "config", "configpassword",
-        "configpath", "connectiontimeout", "database", "databasename", "databaseroles", "displayname",
-        "emptytrash", "encryptionpassword", "entryid", "file", "format", "identifier", "json",
-        "maintenancedatabase", "maintenancedb", "maxrows", "mysqlsslmode", "newuserpassword", "nobrowser",
-        "noninteractive", "olderthan", "olderthandays", "output", "outputformat", "pooling", "port",
-        "provider", "query", "queryfile", "quiet", "removalscope", "removeserverlogin", "retention",
-        "retentiondays", "roles", "server", "serverid", "serveridentifier", "servername", "serverprovider",
-        "sql", "sqladmin", "sqlfile", "sslmode", "statement", "term", "theme", "themename", "timeout", "top",
-        "trashid", "trashretentiondays", "trustmode", "trustservercertificate", "ui", "uiport",
-        "unlockpassword", "user", "username", "userpassword", "v", "version", "webport",
+        "access", "action", "admindatabase", "adminpassword", "adminuser", "adminusername", "commandtimeout",
+        "config", "configpassword", "configpath", "connectiontimeout", "database", "databasename",
+        "databaseroles", "displayname", "encryptionpassword", "entryid", "file", "format", "identifier",
+        "maintenancedatabase", "maintenancedb", "maxrows", "mysqlsslmode", "newuserpassword", "olderthan",
+        "olderthandays", "output", "outputformat", "port", "provider", "query", "queryfile", "removalscope",
+        "retention", "retentiondays", "roles", "server", "serverid", "serveridentifier", "servername",
+        "serverprovider", "sql", "sqladmin", "sqlfile", "sslmode", "statement", "theme", "themename",
+        "timeout", "top", "trashid", "trashretentiondays", "trustmode", "trustservercertificate", "uiport",
+        "unlockpassword", "user", "username", "userpassword", "webport",
+    };
+
+    private static readonly HashSet<string> BooleanOptions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "all", "allowpublickey", "allowpublickeyretrieval", "alltrash", "emptytrash", "json", "nobrowser",
+        "noninteractive", "pooling", "quiet", "removeserverlogin", "term", "ui", "v", "version",
     };
 
     public static OperationResult<ParsedArguments> Parse(string[] args, string defaultConfigPath)
@@ -155,7 +159,11 @@ internal static class CommandLineParser
                     continue;
                 }
 
-                rawCommand ??= token;
+                if (rawCommand is not null)
+                {
+                    throw new InvalidOperationException("Unexpected positional argument. Supply option values with their option.");
+                }
+                rawCommand = token;
             }
 
             if (TryGetSingle(optionMap, "action", out var actionValue))
@@ -164,17 +172,17 @@ internal static class CommandLineParser
             }
 
             if (string.IsNullOrWhiteSpace(rawCommand)
-                && (optionMap.ContainsKey("version") || optionMap.ContainsKey("v")))
+                && GetBooleanOption(optionMap, "version", "v") == true)
             {
                 rawCommand = "version";
             }
 
-            if (string.IsNullOrWhiteSpace(rawCommand) && optionMap.ContainsKey("ui"))
+            if (string.IsNullOrWhiteSpace(rawCommand) && GetBooleanOption(optionMap, "ui") == true)
             {
                 rawCommand = "ui";
             }
 
-            if (string.IsNullOrWhiteSpace(rawCommand) && optionMap.ContainsKey("term"))
+            if (string.IsNullOrWhiteSpace(rawCommand) && GetBooleanOption(optionMap, "term") == true)
             {
                 rawCommand = "term";
             }
@@ -200,8 +208,8 @@ internal static class CommandLineParser
             var port = ParseNullableInt(GetSingleOrDefault(optionMap, null, "port"), "Port must be a positive integer.");
             var connectionTimeout = ParseNullableInt(GetSingleOrDefault(optionMap, null, "connectiontimeout", "timeout"), "Connection timeout must be a positive integer.");
             var commandTimeout = ParseNullableInt(GetSingleOrDefault(optionMap, null, "commandtimeout"), "Command timeout must be a positive integer.");
-            var pooling = ParseNullableBool(GetSingleOrDefault(optionMap, null, "pooling"), "Pooling must be true or false.");
-            var allowPublicKeyRetrieval = ParseNullableBool(GetSingleOrDefault(optionMap, null, "allowpublickeyretrieval", "allowpublickey"), "AllowPublicKeyRetrieval must be true or false.");
+            var pooling = GetBooleanOption(optionMap, "pooling");
+            var allowPublicKeyRetrieval = GetBooleanOption(optionMap, "allowpublickeyretrieval", "allowpublickey");
             var maxRows = ParseNullableInt(GetSingleOrDefault(optionMap, null, "maxrows", "top"), "MaxRows must be a positive integer.");
             const string uiPortError = "UI port must be between 1 and 65535.";
             var uiPort = ParseNullableInt(GetSingleOrDefault(optionMap, null, "uiport", "webport"), uiPortError);
@@ -210,8 +218,8 @@ internal static class CommandLineParser
                 throw new InvalidOperationException(uiPortError);
             }
 
-            var purgeAll = ParseNullableBool(GetSingleOrDefault(optionMap, null, "all", "alltrash", "emptytrash"), "All must be true or false.");
-            var removeLogin = ParseNullableBool(GetSingleOrDefault(optionMap, null, "removeserverlogin"), "RemoveServerLogin must be true or false.");
+            var purgeAll = GetBooleanOption(optionMap, "all", "alltrash", "emptytrash");
+            var removeLogin = GetBooleanOption(optionMap, "removeserverlogin");
             var olderThanDays = ParseNullableInt(GetSingleOrDefault(optionMap, null, "olderthandays", "olderthan"), "OlderThanDays must be a positive integer.");
             var trashRetentionDays = ParseNullableNonNegativeInt(GetSingleOrDefault(optionMap, null, "retentiondays", "trashretentiondays", "retention"), "RetentionDays cannot be negative.");
             var outputFormat = ParseOutputFormat(optionMap);
@@ -255,12 +263,12 @@ internal static class CommandLineParser
                     TrashRetentionDays = trashRetentionDays,
                     ThemeName = GetSingleOrDefault(optionMap, null, "themename", "theme"),
                     UiPort = uiPort,
-                    OpenBrowser = !optionMap.ContainsKey("nobrowser"),
+                    OpenBrowser = GetBooleanOption(optionMap, "nobrowser") != true,
                     OutputFormat = outputFormat,
-                    Quiet = optionMap.ContainsKey("quiet"),
+                    Quiet = GetBooleanOption(optionMap, "quiet") == true,
                     RemovalScope = removalScope,
                     RemoveServerLogin = removeLogin ?? false,
-                    NonInteractive = optionMap.ContainsKey("noninteractive") || outputFormat == OutputFormat.Json
+                    NonInteractive = GetBooleanOption(optionMap, "noninteractive") == true || outputFormat == OutputFormat.Json
                 }
             };
 
@@ -285,27 +293,36 @@ internal static class CommandLineParser
     {
         var trimmed = token.TrimStart('-', '/');
         var equalsIndex = trimmed.IndexOf('=');
-        string key;
-        string? value = null;
+        var name = equalsIndex < 0 ? trimmed : trimmed[..equalsIndex];
+        var key = NormalizeKey(name);
+        var isBoolean = BooleanOptions.Contains(key);
+        if (!isBoolean && !ValueOptions.Contains(key))
+        {
+            throw new InvalidOperationException($"Unknown option '{token.Split('=')[0]}'.");
+        }
 
+        string value;
         if (equalsIndex >= 0)
         {
-            key = NormalizeKey(trimmed[..equalsIndex]);
             value = trimmed[(equalsIndex + 1)..];
+        }
+        else if (index + 1 < args.Length && !IsOptionToken(args[index + 1])
+            && (!isBoolean || ParseBooleanLiteral(args[index + 1]).HasValue))
+        {
+            value = args[++index];
+        }
+        else if (isBoolean)
+        {
+            value = "true";
         }
         else
         {
-            key = NormalizeKey(trimmed);
-            if (index + 1 < args.Length && !IsOptionToken(args[index + 1]))
-            {
-                index++;
-                value = args[index];
-            }
+            throw new InvalidOperationException($"Option '{name}' requires a value.");
         }
 
-        if (!KnownOptions.Contains(key))
+        if (isBoolean && !ParseBooleanLiteral(value).HasValue)
         {
-            throw new InvalidOperationException($"Unknown option '{token.Split('=')[0]}'.");
+            throw new InvalidOperationException($"Option '{name}' must be true or false.");
         }
 
         if (!optionMap.TryGetValue(key, out var values))
@@ -314,8 +331,19 @@ internal static class CommandLineParser
             optionMap[key] = values;
         }
 
-        values.Add(value ?? "true");
+        values.Add(value);
     }
+
+    private static bool? ParseBooleanLiteral(string? value)
+        => value?.Trim().ToLowerInvariant() switch
+        {
+            "true" or "yes" or "1" => true,
+            "false" or "no" or "0" => false,
+            _ => null
+        };
+
+    private static bool? GetBooleanOption(IReadOnlyDictionary<string, List<string>> options, params string[] keys)
+        => ParseBooleanLiteral(GetSingleOrDefault(options, null, keys));
 
     private static string NormalizeKey(string key)
         => string.Concat(key.Where(character => character is not '-' and not '_')).ToLowerInvariant();
@@ -431,7 +459,7 @@ internal static class CommandLineParser
 
     private static OutputFormat ParseOutputFormat(IReadOnlyDictionary<string, List<string>> optionMap)
     {
-        if (optionMap.ContainsKey("json"))
+        if (GetBooleanOption(optionMap, "json") == true)
         {
             return OutputFormat.Json;
         }
@@ -557,20 +585,5 @@ internal static class CommandLineParser
         }
 
         return value;
-    }
-
-    private static bool? ParseNullableBool(string? rawValue, string errorMessage)
-    {
-        if (string.IsNullOrWhiteSpace(rawValue))
-        {
-            return null;
-        }
-
-        return rawValue.Trim().ToLowerInvariant() switch
-        {
-            "true" or "yes" or "1" => true,
-            "false" or "no" or "0" => false,
-            _ => throw new InvalidOperationException(errorMessage)
-        };
     }
 }

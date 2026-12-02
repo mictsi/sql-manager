@@ -494,7 +494,7 @@ internal sealed class SqlManagerApplication
 
     private async Task TryHydrateStoredAdminCredentialsAsync(CommandOptions options, CancellationToken cancellationToken)
     {
-        if (options.Command is CommandKind.EditServer or CommandKind.Help or CommandKind.Tui or CommandKind.ViewConfig or CommandKind.SelectServer
+        if (options.Command is CommandKind.AddServer or CommandKind.EditServer or CommandKind.Help or CommandKind.Tui or CommandKind.ViewConfig or CommandKind.SelectServer
             or CommandKind.RemoveServer or CommandKind.SetTheme or CommandKind.ShowTrash or CommandKind.RestoreTrash
             or CommandKind.PurgeTrash or CommandKind.SetTrashRetention
             or CommandKind.EnableConfigEncryption or CommandKind.DisableConfigEncryption or CommandKind.MigrateConfigEncryptionFormat)

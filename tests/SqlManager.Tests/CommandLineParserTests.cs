@@ -3,6 +3,27 @@ namespace SqlManager.Tests;
 public sealed class CommandLineParserTests
 {
     [Fact]
+    public void Parse_AllowsGlobalFlagsBeforeTheCommand()
+    {
+        var result = CommandLineParser.Parse(["--json", "view-config"], "config.json");
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(CommandKind.ViewConfig, result.Value!.Command);
+        Assert.Equal(OutputFormat.Json, result.Value.Options.OutputFormat);
+    }
+
+    [Fact]
+    public void Parse_DistinguishesAnEmptyPasswordFromAMissingArgument()
+    {
+        var missing = CommandLineParser.Parse(["update-server", "--admin-password"], "config.json");
+        var empty = CommandLineParser.Parse(["update-server", "--admin-password", ""], "config.json");
+
+        Assert.False(missing.Succeeded);
+        Assert.True(empty.Succeeded);
+        Assert.Equal("", empty.Value!.Options.AdminPassword);
+    }
+
+    [Fact]
     public void Parse_RejectsMisspelledRemovalScopeBeforeDispatch()
     {
         var result = CommandLineParser.Parse(

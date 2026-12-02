@@ -1103,6 +1103,10 @@
   // `rebuild` lets one field re-shape the rest of the form — the provider picker uses it, so
   // the fields on offer are always the ones that provider actually has.
   function openForm(title, specs, onSubmit, submitLabel, rebuild) {
+    if (rebuild && !specs.length) {
+      toast({ message: "Connection settings are loading. Try again in a moment." }, false);
+      return;
+    }
     $("modalTitle").textContent = title;
     var host = $("modalBody");
     var current = specs;
@@ -1216,7 +1220,7 @@
         placeholder: provider.defaultAdminDatabase,
         hint: "Where administrative statements run. Blank uses " + provider.defaultAdminDatabase + "." },
       { name: "adminUsername", label: "Admin username", value: value("adminUsername"), hint: hints.admin },
-      { name: "adminPassword", label: "Admin password", type: "password",
+      { name: "adminPassword", label: "Admin password", type: "password", value: entered.adminPassword,
         hint: server
           ? "Blank keeps the password already stored for this connection."
           : "Saved in the config. Turn on encryption from this tab to protect it at rest." },
