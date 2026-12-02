@@ -551,6 +551,19 @@ public sealed class SqlManagerServiceOperationTests
     }
 
     [Fact]
+    public async Task PurgeTrashAsync_AcceptsALargeWindowWithoutOverflow()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync(config =>
+            config.Trash.Add(Trashed("keep-me", DateTimeOffset.UtcNow.AddDays(-90))));
+        var result = await fixture.Service.PurgeTrashAsync(
+            fixture.ConfigPath, null, int.MaxValue, false, null, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(0, result.Value);
+        Assert.Single((await fixture.LoadAsync()).Trash);
+    }
+
+    [Fact]
     public async Task PurgeTrashAsync_RejectsANegativeRetentionWindow()
     {
         await using var fixture = await ConfigFixture.CreateAsync(config =>

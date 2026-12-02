@@ -143,8 +143,8 @@
   <div class="busychip" id="busy" hidden><span class="spinner"></span><span id="busyText">working…</span></div>
   <span class="grow"></span>
   <div>
-    <label for="adminPassword">Admin password (session only)</label>
-    <input type="password" id="adminPassword" placeholder="sent with each request" autocomplete="off">
+    <label for="adminPassword">Admin password (selected connection)</label>
+    <input type="password" id="adminPassword" placeholder="optional override" autocomplete="off">
   </div>
   <span class="pill" id="adminState">not set</span>
   <button class="act ghost" id="refreshBtn">Refresh</button>
@@ -340,7 +340,8 @@
     config: null, servers: [], themes: [], palettes: {}, providers: [], trash: [],
     // The connection and database every panel works against, plus what we have learned
     // per connection: its database names and whether it answered a connection test.
-    serverId: "", databaseCache: {}, databaseFetched: {}, databaseByServer: {}, health: {},
+    serverId: "", connectionKey: "", resultGeneration: 0,
+    databaseCache: {}, databaseFetched: {}, databaseByServer: {}, health: {},
     activity: [], queryHistory: [], historyIndex: -1, appliedTheme: ""
   };
 
@@ -559,10 +560,20 @@
   // Server-scoped calls all need the admin password, and they all run against the connection
   // shown in the context bar. Callers can still override either by naming it in `extra`.
   function scoped(extra) {
-    var body = { adminPassword: adminPassword() };
-    if (state.serverId) { body.serverIdentifier = state.serverId; }
-    Object.keys(extra || {}).forEach(function (k) { body[k] = extra[k]; });
+    var body = Object.assign({ serverIdentifier: state.serverId }, extra);
+    if (body.serverIdentifier === state.serverId) { body.adminPassword = adminPassword(); }
     return body;
+  }
+
+  function clearResults() {
+    state.resultGeneration++;
+    ["dbResult", "userResult", "queryResult"].forEach(function (id) { $(id).textContent = ""; });
+  }
+
+  async function fetchResult(path, extra, options) {
+    var generation = state.resultGeneration;
+    var payload = await api(path, scoped(extra), options);
+    return generation === state.resultGeneration ? payload : null;
   }
 
   /* ---------- connection and database context ---------------------------- */
@@ -577,9 +588,9 @@
   function resolveServerId() {
     if (!state.servers.length) { return ""; }
     var wanted = state.config ? state.config.selectedServerName : "";
-    var matches = state.servers.filter(function (s) {
-      return s.serverIdentifier === wanted || s.serverName === wanted;
-    });
+    var byId = state.servers.find(function (s) { return s.serverIdentifier === wanted; });
+    if (byId) { return byId.serverIdentifier; }
+    var matches = state.servers.filter(function (s) { return s.serverName === wanted; });
     return (matches.length ? matches[0] : state.servers[0]).serverIdentifier;
   }
 
@@ -604,7 +615,7 @@
   // A live listing is the truth; the config records fill the gap before anyone has connected.
   function knownDatabases(server) {
     var names = [];
-    var seen = {};
+    var seen = Object.create(null);
     function add(name) {
       if (!name || seen[name.toLowerCase()]) { return; }
       seen[name.toLowerCase()] = true;
@@ -628,6 +639,7 @@
 
   function rememberDatabase() {
     if (state.serverId) {
+      if ((state.databaseByServer[state.serverId] || "") !== currentDatabase()) { clearResults(); }
       state.databaseByServer[state.serverId] = currentDatabase();
       writeSession("smDatabases", state.databaseByServer);
     }
@@ -686,6 +698,15 @@
 
   function renderContext() {
     state.serverId = resolveServerId();
+    var server = selectedServer();
+    var key = server ? JSON.stringify([state.serverId, server.provider, server.serverName, server.port, server.adminUsername]) : "";
+    var changed = key !== state.connectionKey;
+    if (changed) {
+      state.connectionKey = key;
+      clearResults();
+      $("adminPassword").value = "";
+      renderAdminState();
+    }
 
     var serverSelect = $("ctxServer");
     serverSelect.textContent = "";
@@ -702,7 +723,6 @@
       serverSelect.value = state.serverId;
     }
 
-    var server = selectedServer();
     var list = $("dbNames");
     list.textContent = "";
     (server ? knownDatabases(server) : []).forEach(function (name) {
@@ -714,7 +734,7 @@
     input.placeholder = server ? "server default (" + defaultDatabase(server) + ")" : "choose a connection first";
 
     // Never yank the field out from under someone mid-edit.
-    if (document.activeElement !== input) {
+    if (changed || document.activeElement !== input) {
       input.value = server ? (state.databaseByServer[state.serverId] || "") : "";
     }
 
@@ -784,10 +804,7 @@
     var server = selectedServer();
     if (!server || state.health[state.serverId]) { return; }
     var reachable = await testConnection(true);
-    if (!reachable) {
-      state.databaseFetched[state.serverId] = true;
-      return;
-    }
+    if (!reachable || server.serverIdentifier !== state.serverId) { return; }
     await ensureDatabases();
   }
 
@@ -804,7 +821,7 @@
   function toCsv(columns, rows) {
     function cell(value) {
       var written = value === null || value === undefined ? "" : String(value);
-      return /[",\n]/.test(written) ? '"' + written.replace(/"/g, '""') + '"' : written;
+      return /[",\r\n]/.test(written) ? '"' + written.replace(/"/g, '""') + '"' : written;
     }
     return [columns.map(cell).join(",")]
       .concat(rows.map(function (row) { return row.map(cell).join(","); }))
@@ -1052,7 +1069,7 @@
       var node = container.querySelector("#f_" + spec.name);
       if (!node) { return; }
       if (spec.type === "check") { body[spec.name] = node.checked; return; }
-      var value = node.value.trim();
+      var value = spec.type === "password" ? node.value : node.value.trim();
       if (!value) { return; }
       if (spec.type === "number") { body[spec.name] = Number(value); return; }
       if (spec.type === "list") {
@@ -1355,7 +1372,8 @@
       { title: "Set access", endpoint: "/api/users/access", submit: "Apply", scoped: true,
         specs: [
           { name: "userName", label: "User name" },
-          { name: "newUserPassword", label: "User password (new users only)", type: "password" },
+          { name: "newUserPassword", label: "New login password (optional)", type: "password",
+            hint: "Entering a password also changes it for an existing login." },
           { type: "access", name: "access" }
         ] },
       { title: "Add role", endpoint: "/api/users/roles/add", submit: "Add", scoped: true,
@@ -1384,7 +1402,7 @@
         ] },
       { title: "Remove user", endpoint: "/api/users/remove", submit: "Remove", scoped: true, danger: true,
         confirm: function (body) {
-          if (body.removalScope === "Database") { return null; }
+          if (body.removalScope === "Database" && !body.removeServerLogin) { return null; }
           return "This removes '" + (body.userName || "the user")
             + "' from every database on this connection and drops the server login.\n\n"
             + "The config entries go to the trash bin, but the changes on the server cannot be undone. Continue?";
@@ -1401,7 +1419,7 @@
           { name: "databaseNames", label: "Databases (comma separated)", type: "list",
             hint: "Used only when the scope is Database." },
           { name: "removeServerLogin", label: "Also remove the server login", type: "check",
-            hint: "Adds the login drop to a Database-scoped removal. The Server scope already does this." }
+            hint: "Removes the user from every database on this connection and drops the login." }
         ] }
     ],
     configForms: [
@@ -1430,12 +1448,17 @@
   function openAction(title, prefill) {
     var action = findAction(title);
     if (!action) { return; }
+    var connectionKey = state.connectionKey;
     var specs = (typeof action.specs === "function" ? action.specs() : action.specs).map(function (spec) {
       return prefill && prefill[spec.name] !== undefined
         ? Object.assign({}, spec, { value: prefill[spec.name] })
         : spec;
     });
     openForm(action.title, specs, async function (body) {
+      if (action.scoped && (!connectionKey || state.connectionKey !== connectionKey)) {
+        toast({ message: "Choose a connection and reopen this action." }, false);
+        return null;
+      }
       // Asked here rather than on the button, so the question can name what was actually filled in.
       if (action.confirm) {
         var question = action.confirm(body);
@@ -1532,17 +1555,17 @@
   async function showTables() {
     var database = requireDatabase();
     if (!database) { return; }
-    var payload = await api("/api/databases/tables", scoped({
+    var payload = await fetchResult("/api/databases/tables", {
       databaseName: database,
       maxRows: Number($("tablesMax").value) || null
-    }), { label: "list tables" });
+    }, { label: "list tables" });
     renderQueryResult("dbResult", payload, "tables");
   }
 
   async function showUsers() {
     var database = requireDatabase();
     if (!database) { return; }
-    var payload = await api("/api/users", scoped({ databaseName: database }), { label: "show users" });
+    var payload = await fetchResult("/api/users", { databaseName: database }, { label: "show users" });
     if (!payload || !payload.success || !payload.data) { return; }
     renderGrid("userResult", {
       columns: ["User", "Login", "Roles"],
@@ -1635,11 +1658,11 @@
     rememberQuery(statement.text.trim());
     $("cancelQueryBtn").hidden = false;
     try {
-      var payload = await api("/api/query", scoped({
+      var payload = await fetchResult("/api/query", {
         databaseName: currentDatabase() || null,
         query: statement.text,
         maxRows: Number($("queryMax").value) || null
-      }), { label: "query" });
+      }, { label: "query" });
       if (payload && payload.success && payload.data) {
         renderGrid("queryResult", {
           columns: payload.data.columns || [],
@@ -1673,7 +1696,7 @@
   document.querySelectorAll("[data-post]").forEach(function (button) {
     button.addEventListener("click", function () {
       runButton(button, async function () {
-        var payload = await api(button.dataset.post, scoped({}), { label: button.textContent.toLowerCase() });
+        var payload = await fetchResult(button.dataset.post, {}, { label: button.textContent.toLowerCase() });
         if (!payload || !payload.success || !payload.data) { return; }
         if (button.dataset.render === "databases") {
           state.databaseCache[state.serverId] = payload.data.databases || [];
@@ -1780,6 +1803,7 @@
   $("ctxServer").addEventListener("change", function () {
     var serverIdentifier = $("ctxServer").value;
     if (!serverIdentifier) { return; }
+    $("ctxServer").value = state.serverId;
     api("/api/servers/select", { serverIdentifier: serverIdentifier }, { label: "select connection" }).then(refresh);
   });
   $("ctxDatabase").addEventListener("input", rememberDatabase);

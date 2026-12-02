@@ -446,7 +446,7 @@ The **Scope** on the remove-user form decides how far the removal reaches:
 - **Database** removes the user only from the databases listed on the form
 - **Server** drops the login itself, which reaches every database on that connection whatever the list says. The API also accepts `Both`, which does the same thing as `Server`
 
-The form opens on **Database**, and a **Remove** button on a user row opens it scoped to that row's database. Choosing **Server** asks for confirmation first, because the config entries go to the trash bin but the changes on the server cannot be undone. Dropping a database asks in the same way.
+The form opens on **Database**, and a **Remove** button on a user row opens it scoped to that row's database. Choosing **Server** or checking **Also remove the server login** asks for confirmation before removing the user from every database and dropping the login. Dropping a database also asks for confirmation.
 
 ### Working with results
 
@@ -478,7 +478,7 @@ Notes:
 - **The theme paints both front ends.** The Config panel previews a theme as you move through the list and writes it with **Save theme**. The page derives its panels, borders, and muted text from the palette the terminal UI uses, lifting any colour that would otherwise be unreadable against that background
 - Enabling encryption from the Config panel keeps the session unlocked with the password you just typed, so the next write is not refused. Disabling it clears the held password
 - While an encrypted config is locked, reads still work but writes are refused; the Config panel shows a banner saying so
-- The admin password is typed once in the header and held only in the page for that tab. It is never written to disk or browser storage
+- The header password applies to the selected connection and clears when the connection changes. Testing or syncing a different row uses its stored credentials
 - Both `127.0.0.1` and `localhost` work; any other host name is refused, which closes the DNS-rebinding path
 - Requests are handled one at a time because they all read and write the same config file. They are accepted concurrently so that **Cancel** can be heard, but only one runs at a time
 - The active tab, the chosen database, and the query history live in `sessionStorage`, which is per browser tab and cleared when it closes. So does the session token the launch URL carried; the admin password never is
@@ -543,7 +543,7 @@ artifacts\prod\<runtime>
 
 Versioning notes:
 
-- `build.ps1` increments `build-number.txt` when `-VersionOverride` is not supplied
+- Plain `dotnet build` uses the project's three-part version. `build.ps1` appends a fourth component from `-BuildNumber`, or increments `build-number.txt` when neither override is supplied
 - `-BuildNumber` and `-VersionOverride` are mutually exclusive
 - `-InformationalVersionOverride` lets you keep a stable numeric version while appending metadata such as a commit hash
 
@@ -555,19 +555,12 @@ The workflow:
 
 - runs on every pushed tag
 - requires the tag to be a numeric version like `1.0.0` or `1.0.0.1`
-- uses `actions/checkout@v5` and `actions/setup-dotnet@v5` so the release pipeline is aligned with the GitHub Actions Node.js 24 transition
 - runs `.\test.ps1 -Configuration Release`
 - publishes self-contained binaries for the full runtime matrix
 - zips each runtime folder into a release asset
 - creates or updates the GitHub release and uploads the generated archives
 
 Release builds use the tag as the numeric version and append the short commit SHA to the informational version. For example, tag `1.0.0` built from commit `abcdef1...` becomes informational version `1.0.0+abcdef1`.
-
-GitHub Actions note:
-
-- GitHub will force JavaScript actions to run on Node.js 24 by default on June 2, 2026, and remove Node.js 20 from hosted runners on September 16, 2026
-- this repository already uses the Node.js 24-ready major versions of the GitHub-maintained actions in `release.yml`
-- on self-hosted runners, `actions/setup-dotnet@v5` requires a runner version that supports Node.js 24, so keep the runner updated rather than relying on the temporary `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24` or `ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION` overrides
 
 ## Notes
 

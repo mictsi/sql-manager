@@ -21,7 +21,6 @@ $repoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $projectPath = Join-Path $repoRoot 'src\SqlManager\SqlManager.csproj'
 $artifactsRoot = Join-Path $repoRoot 'artifacts'
 $buildNumberPath = Join-Path $repoRoot 'build-number.txt'
-$versionPrefix = '1.0'
 $explicitVersionProvided = $PSBoundParameters.ContainsKey('VersionOverride')
 $explicitInformationalVersionProvided = $PSBoundParameters.ContainsKey('InformationalVersionOverride')
 $explicitBuildNumberProvided = $PSBoundParameters.ContainsKey('BuildNumber')
@@ -83,7 +82,8 @@ function Resolve-Version {
         return $VersionOverride
     }
 
-    return "$versionPrefix.$script:BuildNumber"
+    $project = [xml](Get-Content -LiteralPath $projectPath -Raw)
+    return "$($project.Project.PropertyGroup.VersionPrefix).$script:BuildNumber"
 }
 
 function Resolve-InformationalVersion {
@@ -153,6 +153,10 @@ function Invoke-DotNet {
 
     if (-not $explicitVersionProvided) {
         $versionArguments += "/p:BuildNumber=$script:BuildNumber"
+    }
+
+    if ($explicitInformationalVersionProvided) {
+        $versionArguments += '/p:IncludeSourceRevisionInInformationalVersion=false'
     }
 
     Write-Host "> dotnet $($Arguments -join ' ') $($versionArguments -join ' ')" -ForegroundColor Cyan

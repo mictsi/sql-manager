@@ -50,14 +50,14 @@ internal sealed class WebUiServer : IDisposable
 
     public async Task<int> RunAsync(CancellationToken cancellationToken)
     {
-        if (!TryStartListener(out var listener, out var port, out var startError))
+        if (!TryStartListener(out var listener, out var startError))
         {
             _ui.WriteError(startError!);
             return 2;
         }
 
         _listener = listener;
-        var url = $"http://127.0.0.1:{port}/";
+        var url = listener.Prefixes.First();
         var launchUrl = $"{url}?token={_token}";
 
         _ui.WriteInfo($"Web UI listening on {url}");
@@ -120,7 +120,7 @@ internal sealed class WebUiServer : IDisposable
         return 0;
     }
 
-    private bool TryStartListener(out HttpListener listener, out int port, out string? error)
+    private bool TryStartListener(out HttpListener listener, out string? error)
     {
         // An explicit --ui-port is honoured exactly so scripts stay predictable; the default
         // scans upward so a second instance still starts.
@@ -143,7 +143,6 @@ internal sealed class WebUiServer : IDisposable
                 {
                     candidateListener.Start();
                     listener = candidateListener;
-                    port = candidate;
                     error = null;
                     return true;
                 }
@@ -156,7 +155,6 @@ internal sealed class WebUiServer : IDisposable
         }
 
         listener = null!;
-        port = 0;
         error = _options.RequestedPort.HasValue
             ? $"Could not listen on port {firstPort}: {lastError}"
             : $"Could not find a free port between {firstPort} and {firstPort + attempts - 1}: {lastError}";

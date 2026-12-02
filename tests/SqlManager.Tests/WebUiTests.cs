@@ -97,10 +97,12 @@ public sealed class WebUiCommandLineTests
         Assert.Equal(5432, result.Value.Options.Port);
     }
 
-    [Fact]
-    public void Parse_RejectsANonNumericUiPort()
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("65536")]
+    public void Parse_RejectsAnInvalidUiPort(string port)
     {
-        var result = CommandLineParser.Parse(["-ui", "--ui-port", "abc"], "sql-config.json");
+        var result = CommandLineParser.Parse(["-ui", "--ui-port", port], "sql-config.json");
 
         Assert.False(result.Succeeded);
     }
@@ -187,6 +189,27 @@ public sealed class WebUiJsonTests
         // An empty role list is the revoke signal, so it must survive rather than be dropped.
         Assert.Equal("ScratchDB", assignments[1].DatabaseName);
         Assert.Empty(assignments[1].Roles);
+    }
+
+    [Fact]
+    public void GetRoleAssignments_PreservesCommaSeparatedRoleNames()
+    {
+        var body = Body("""{"access":[{"databaseName":"LabDB","roles":"reader, writer"}]}""");
+        Assert.Equal(["reader", "writer"], Assert.Single(WebUiJson.GetRoleAssignments(body, "access")).Roles);
+    }
+
+    [Theory]
+    [InlineData("""{"databaseName":"LabDB"}""")]
+    [InlineData("""{"databaseName":"LabDB","roles":null}""")]
+    [InlineData("""{"databaseName":"LabDB","roles":false}""")]
+    [InlineData("""{"databaseName":"LabDB","roles":[42]}""")]
+    [InlineData("""{"databaseName":"LabDB","roles":[" "]}""")]
+    [InlineData("""{"databaseName":"LabDB","roles":","}""")]
+    [InlineData("null")]
+    public void GetRoleAssignments_RejectsMalformedAssignments(string assignment)
+    {
+        var body = Body($$"""{"access":[{"databaseName":"Valid","roles":["reader"]},{{assignment}}]}""");
+        Assert.Throws<UserInputException>(() => WebUiJson.GetRoleAssignments(body, "access"));
     }
 
     [Fact]
@@ -674,6 +697,10 @@ public sealed class WebUiConnectionAndBackupTests
 
             var backupPath = JsonSerializer.SerializeToElement(data).GetProperty("backupPath").GetString()!;
             Assert.True(File.Exists(backupPath));
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(backupPath));
+            }
             Assert.Equal(Path.GetDirectoryName(filePath), Path.GetDirectoryName(backupPath));
             Assert.Matches(@"\.\d{8}T\d{6}Z\.json$", backupPath);
             Assert.Equal(await File.ReadAllBytesAsync(filePath, cancellationToken),

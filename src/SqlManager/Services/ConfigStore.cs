@@ -6,7 +6,6 @@ namespace SqlManager;
 internal sealed class ConfigStore
 {
     public const string BackupSuffix = ".bak";
-    private const string TemporarySuffix = ".tmp";
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
@@ -68,11 +67,15 @@ internal sealed class ConfigStore
     /// </summary>
     private static async Task WriteAtomicallyAsync(string path, string json, CancellationToken cancellationToken)
     {
-        var temporaryPath = path + TemporarySuffix;
+        var temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
+        var temporaryFile = CreatePrivateFile(temporaryPath);
 
         try
         {
-            await File.WriteAllTextAsync(temporaryPath, json, cancellationToken);
+            await using (var writer = new StreamWriter(temporaryFile))
+            {
+                await writer.WriteAsync(json.AsMemory(), cancellationToken);
+            }
 
             if (File.Exists(path))
             {
@@ -88,6 +91,23 @@ internal sealed class ConfigStore
             TryDeleteTemporaryFile(temporaryPath);
             throw;
         }
+    }
+
+    internal static FileStream CreatePrivateFile(string path)
+    {
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            Options = FileOptions.Asynchronous
+        };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        return new FileStream(path, options);
     }
 
     private static void TryDeleteTemporaryFile(string temporaryPath)

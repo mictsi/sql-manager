@@ -149,9 +149,14 @@ internal static class WebUiJson
     /// </summary>
     public static IReadOnlyList<DatabaseRoleAssignment> GetRoleAssignments(JsonElement body, string name)
     {
-        if (!TryGetProperty(body, name, out var property) || property.ValueKind != JsonValueKind.Array)
+        if (!TryGetProperty(body, name, out var property))
         {
             return Array.Empty<DatabaseRoleAssignment>();
+        }
+
+        if (property.ValueKind != JsonValueKind.Array)
+        {
+            throw new UserInputException("Access assignments must be an array.");
         }
 
         var assignments = new List<DatabaseRoleAssignment>();
@@ -159,7 +164,7 @@ internal static class WebUiJson
         {
             if (element.ValueKind != JsonValueKind.Object)
             {
-                continue;
+                throw new UserInputException("Each access assignment must be an object.");
             }
 
             var databaseName = GetString(element, "databaseName");
@@ -168,9 +173,22 @@ internal static class WebUiJson
                 throw new UserInputException("Each access assignment requires a databaseName.");
             }
 
-            assignments.Add(new DatabaseRoleAssignment(
-                databaseName,
-                GetStringList(element, "roles").Distinct(StringComparer.OrdinalIgnoreCase).ToList()));
+            // Only an explicit empty array revokes access.
+            element.TryGetProperty("roles", out var roles);
+            var roleNames = GetStringList(element, "roles").Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var validRoles = roles.ValueKind switch
+            {
+                JsonValueKind.Array => roles.EnumerateArray().All(role =>
+                    role.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(role.GetString())),
+                JsonValueKind.String => roleNames.Count > 0,
+                _ => false
+            };
+            if (!validRoles)
+            {
+                throw new UserInputException("Each access assignment requires role names or an empty roles array to revoke access.");
+            }
+
+            assignments.Add(new DatabaseRoleAssignment(databaseName, roleNames));
         }
 
         return assignments;

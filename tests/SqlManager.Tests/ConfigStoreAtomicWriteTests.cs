@@ -19,6 +19,12 @@ public sealed class ConfigStoreAtomicWriteTests
 
         var backup = await store.LoadAsync(backupPath, TestContext.Current.CancellationToken);
         Assert.Equal("sql01.contoso.local", Assert.Single(backup.Servers).ServerName);
+        if (!OperatingSystem.IsWindows())
+        {
+            var ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            Assert.Equal(ownerOnly, File.GetUnixFileMode(workspace.ConfigPath));
+            Assert.Equal(ownerOnly, File.GetUnixFileMode(backupPath));
+        }
     }
 
     [Fact]
@@ -30,7 +36,7 @@ public sealed class ConfigStoreAtomicWriteTests
         await store.SaveAsync(workspace.ConfigPath, CreateConfig("sql01.contoso.local"), TestContext.Current.CancellationToken);
         await store.SaveAsync(workspace.ConfigPath, CreateConfig("sql02.contoso.local"), TestContext.Current.CancellationToken);
 
-        Assert.False(File.Exists(workspace.ConfigPath + ".tmp"), "The temporary write file should be moved into place, not left behind.");
+        Assert.Empty(Directory.GetFiles(workspace.Directory, "*.tmp"));
     }
 
     [Fact]

@@ -69,7 +69,7 @@ internal sealed class SqlManagerService
             }
 
             await using (var reader = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
-            await using (var writer = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            await using (var writer = ConfigStore.CreatePrivateFile(target))
             {
                 await reader.CopyToAsync(writer, cancellationToken);
             }
@@ -227,7 +227,7 @@ internal sealed class SqlManagerService
                CultureInfo.InvariantCulture,
                DateTimeStyles.RoundtripKind,
                out var deletedAt)
-           && deletedAt < DateTimeOffset.UtcNow.AddDays(-days);
+           && (DateTimeOffset.UtcNow - deletedAt).TotalDays > days;
 
     public Task<OperationResult> UpdateTrashRetentionAsync(
         string configPath,

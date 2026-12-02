@@ -319,6 +319,25 @@ public sealed class CommandLineParserTests
     }
 
     [Fact]
+    public void Parse_HonorsExplicitFalseForDestructiveFlags()
+    {
+        var purge = CommandLineParser.Parse(["purge-trash", "--all=false"], "sql-config.json");
+        Assert.True(purge.Succeeded, purge.Message);
+        Assert.False(purge.Value!.Options.PurgeAllTrash);
+
+        var remove = CommandLineParser.Parse(["remove-user", "--remove-server-login", "false"], "sql-config.json");
+        Assert.True(remove.Succeeded, remove.Message);
+        Assert.False(remove.Value!.Options.RemoveServerLogin);
+    }
+
+    [Fact]
+    public void Parse_RejectsAnInvalidPurgeFlag()
+    {
+        var purge = CommandLineParser.Parse(["purge-trash", "--all=typo"], "sql-config.json");
+        Assert.False(purge.Succeeded);
+    }
+
+    [Fact]
     public void Parse_RejectsAnOlderThanWindowOfZeroOrLess()
     {
         var result = CommandLineParser.Parse(["purge-trash", "--older-than-days", "0"], "sql-config.json");

@@ -18,12 +18,12 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
       - name: Set up .NET SDK
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: 10.0.x
 
@@ -31,8 +31,8 @@ jobs:
         id: version
         shell: pwsh
         run: |
-          $tagName = '${{ github.ref_name }}'
-          $commitSha = '${{ github.sha }}'
+          $tagName = $env:GITHUB_REF_NAME
+          $commitSha = $env:GITHUB_SHA
 
           if ($tagName -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?$') {
               throw "Tag '$tagName' must be a numeric version like 1.0.0 or 1.0.0.1."
@@ -86,11 +86,11 @@ jobs:
                   Remove-Item -Path $archivePath -Force
               }
 
-              Compress-Archive -Path (Join-Path $runtimeDirectory.FullName '*') -DestinationPath $archivePath
+              [System.IO.Compression.ZipFile]::CreateFromDirectory($runtimeDirectory.FullName, $archivePath)
           }
 
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3.0.5
         with:
           tag_name: ${{ steps.version.outputs.tag_name }}
           generate_release_notes: true

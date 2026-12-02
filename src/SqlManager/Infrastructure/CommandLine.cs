@@ -187,7 +187,15 @@ internal static class CommandLineParser
             var pooling = ParseNullableBool(GetSingleOrDefault(optionMap, null, "pooling"), "Pooling must be true or false.");
             var allowPublicKeyRetrieval = ParseNullableBool(GetSingleOrDefault(optionMap, null, "allowpublickeyretrieval", "allowpublickey"), "AllowPublicKeyRetrieval must be true or false.");
             var maxRows = ParseNullableInt(GetSingleOrDefault(optionMap, null, "maxrows", "top"), "MaxRows must be a positive integer.");
-            var uiPort = ParseNullableInt(GetSingleOrDefault(optionMap, null, "uiport", "webport"), "UI port must be a positive integer.");
+            const string uiPortError = "UI port must be between 1 and 65535.";
+            var uiPort = ParseNullableInt(GetSingleOrDefault(optionMap, null, "uiport", "webport"), uiPortError);
+            if (uiPort > 65535)
+            {
+                throw new InvalidOperationException(uiPortError);
+            }
+
+            var purgeAll = ParseNullableBool(GetSingleOrDefault(optionMap, null, "all", "alltrash", "emptytrash"), "All must be true or false.");
+            var removeLogin = ParseNullableBool(GetSingleOrDefault(optionMap, null, "removeserverlogin"), "RemoveServerLogin must be true or false.");
             var olderThanDays = ParseNullableInt(GetSingleOrDefault(optionMap, null, "olderthandays", "olderthan"), "OlderThanDays must be a positive integer.");
             var trashRetentionDays = ParseNullableNonNegativeInt(GetSingleOrDefault(optionMap, null, "retentiondays", "trashretentiondays", "retention"), "RetentionDays cannot be negative.");
             var outputFormat = ParseOutputFormat(optionMap);
@@ -227,10 +235,7 @@ internal static class CommandLineParser
                     MaxRows = maxRows,
                     TrashId = GetSingleOrDefault(optionMap, null, "trashid", "entryid"),
                     OlderThanDays = olderThanDays,
-                    PurgeAllTrash = emptyTrashCommand
-                        || optionMap.ContainsKey("all")
-                        || optionMap.ContainsKey("alltrash")
-                        || optionMap.ContainsKey("emptytrash"),
+                    PurgeAllTrash = purgeAll ?? emptyTrashCommand,
                     TrashRetentionDays = trashRetentionDays,
                     ThemeName = GetSingleOrDefault(optionMap, null, "themename", "theme"),
                     UiPort = uiPort,
@@ -238,7 +243,7 @@ internal static class CommandLineParser
                     OutputFormat = outputFormat,
                     Quiet = optionMap.ContainsKey("quiet"),
                     RemovalScope = removalScope,
-                    RemoveServerLogin = optionMap.ContainsKey("removeserverlogin"),
+                    RemoveServerLogin = removeLogin ?? false,
                     NonInteractive = optionMap.ContainsKey("noninteractive") || outputFormat == OutputFormat.Json
                 }
             };
