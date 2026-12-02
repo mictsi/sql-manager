@@ -93,7 +93,20 @@ internal sealed class TerminalUi
 
     public void RenderQueryResult(QueryResultSet resultSet)
     {
-        if (resultSet.Columns.Count == 0 || resultSet.Rows.Count == 0)
+        var index = 0;
+        foreach (var result in resultSet.AllResults())
+        {
+            if (resultSet.AdditionalResults.Count > 0)
+            {
+                WritePlainLine($"Result {++index} ({result.Rows.Count} rows)");
+            }
+            RenderQueryTable(result);
+        }
+    }
+
+    private void RenderQueryTable(QueryResultSet resultSet)
+    {
+        if (resultSet.Columns.Count == 0)
         {
             return;
         }
@@ -106,7 +119,7 @@ internal sealed class TerminalUi
 
         foreach (var row in resultSet.Rows)
         {
-            table.AddRow(row.Select(value => Markup.Escape(value ?? string.Empty)).ToArray());
+            table.AddRow(row.Select(value => Markup.Escape(QueryResultReader.DisplayValue(value))).ToArray());
         }
 
         _console.Write(table);

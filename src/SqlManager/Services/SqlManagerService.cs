@@ -805,7 +805,7 @@ internal sealed class SqlManagerService
                 cancellationToken);
 
             var details = new List<string>();
-            if (resultSet.Truncated)
+            if (resultSet.AllResults().Any(result => result.Truncated))
             {
                 details.Add($"Output was truncated at {maxRows} row(s). Pass --max-rows to raise the limit.");
             }
@@ -818,6 +818,10 @@ internal sealed class SqlManagerService
             var message = resultSet.Columns.Count == 0
                 ? $"Statement completed on '{databaseName}' at '{context.ServerName}'."
                 : $"Query returned {resultSet.Rows.Count} row(s) from '{databaseName}' on '{context.ServerName}'.";
+            if (resultSet.AdditionalResults.Count > 0)
+            {
+                message = $"Query returned {resultSet.AdditionalResults.Count + 1} result sets from '{databaseName}' on '{context.ServerName}'.";
+            }
             return OperationResult<QueryResultSet>.Success(resultSet, message, details.ToArray());
         });
 
@@ -895,11 +899,7 @@ END
             var context = await ResolveServerContextAsync(options, true, cancellationToken);
             var adminPassword = Require(context.AdminPassword, "RemoveDatabase requires AdminPassword.");
             var databaseName = Require(options.DatabaseName, "RemoveDatabase requires DatabaseName.");
-            var databaseExistsQuery = IsSqlServer(context.Provider)
-                ? $"SELECT COUNT(1) FROM sys.databases WHERE name = {QuoteSqlLiteral(databaseName)};"
-                : IsPostgreSql(context.Provider)
-                    ? $"SELECT COUNT(1) FROM pg_database WHERE datname = {QuotePostgreSqlLiteral(databaseName)};"
-                    : $"SELECT COUNT(1) FROM information_schema.schemata WHERE {MySqlDatabaseNameMatches("schema_name", databaseName)};";
+            var databaseExistsQuery = BuildDatabaseExistsQuery(context.Provider, databaseName);
             var databaseExists = await ExecuteScalarIntAsync(
                 context,
                 adminPassword,
@@ -1257,12 +1257,25 @@ END
                 throw new UserInputException($"{subject} '{userName}' does not exist on '{context.ServerName}'.");
             }
 
-            var newPassword = string.IsNullOrWhiteSpace(options.NewUserPassword)
-                ? _passwordGenerator.Generate()
-                : options.NewUserPassword!;
+            var serverConfig = GetOrCreateServer(context);
+            var generatePassword = string.IsNullOrWhiteSpace(options.NewUserPassword);
+            if (generatePassword && !serverConfig.TracksUser(userName))
+            {
+                var databaseName = Require(options.DatabaseName,
+                    "Supply --database-name to store the generated password for this login, or supply --new-user-password.");
+                var databaseExists = await ExecuteScalarIntAsync(context, adminPassword,
+                    BuildDatabaseExistsQuery(context.Provider, databaseName), context.AdminDatabase, cancellationToken);
+                if (databaseExists == 0)
+                {
+                    throw new UserInputException($"Database '{databaseName}' does not exist on '{context.ServerName}'.");
+                }
+
+                GetOrCreateUser(serverConfig, GetOrCreateDatabase(serverConfig, databaseName), userName);
+            }
+
+            var newPassword = generatePassword ? _passwordGenerator.Generate() : options.NewUserPassword!;
             await EnsureServerLoginAsync(context, adminPassword, context.AdminDatabase, userName, newPassword, true, true, cancellationToken);
 
-            var serverConfig = GetOrCreateServer(context);
             UpdateUserPasswordInConfig(serverConfig, userName, newPassword);
             foreach (var database in serverConfig.Databases)
             {
@@ -1272,12 +1285,12 @@ END
                 }
             }
             context.Config.SelectedServerName = context.ServerIdentifier;
-            await SaveEditableConfigAsync(options.ConfigPath, context.Config, options.EncryptionPassword, cancellationToken);
+            await SaveEditableConfigAsync(options.ConfigPath, context.Config, options.EncryptionPassword, CancellationToken.None);
 
             return OperationResult.Success(
                 $"Password updated for '{userName}'.",
-                string.IsNullOrWhiteSpace(options.NewUserPassword)
-                    ? "Password was generated automatically."
+                generatePassword
+                    ? "Password was generated and saved to the configuration."
                     : "Password was set from the supplied value.");
         });
 
@@ -1324,19 +1337,23 @@ END
         var adminPassword = string.IsNullOrWhiteSpace(options.AdminPassword)
             ? serverConfig?.AdminPassword
             : options.AdminPassword;
-        var postgreSqlSslMode = !string.IsNullOrWhiteSpace(options.PostgreSqlSslMode)
-            ? PostgreSqlSslModes.Normalize(options.PostgreSqlSslMode)
-            : serverConfig is null
-                ? PostgreSqlSslModes.GetDefaultForNewServers()
-                : PostgreSqlSslModes.GetEffective(serverConfig.PostgreSqlSslMode);
+        var postgreSqlSslMode = provider != SqlProviders.PostgreSql
+            ? string.Empty
+            : !string.IsNullOrWhiteSpace(options.PostgreSqlSslMode)
+                ? PostgreSqlSslModes.Normalize(options.PostgreSqlSslMode)
+                : serverConfig is null
+                    ? PostgreSqlSslModes.GetDefaultForNewServers()
+                    : PostgreSqlSslModes.GetEffective(serverConfig.PostgreSqlSslMode);
         var postgreSqlPooling = options.PostgreSqlPooling
             ?? serverConfig?.PostgreSqlPooling
             ?? true;
-        var mySqlSslMode = !string.IsNullOrWhiteSpace(options.MySqlSslMode)
-            ? MySqlSslModes.Normalize(options.MySqlSslMode)
-            : serverConfig is null
-                ? MySqlSslModes.GetDefaultForNewServers()
-                : MySqlSslModes.GetEffective(serverConfig.MySqlSslMode);
+        var mySqlSslMode = provider != SqlProviders.MySql
+            ? string.Empty
+            : !string.IsNullOrWhiteSpace(options.MySqlSslMode)
+                ? MySqlSslModes.Normalize(options.MySqlSslMode)
+                : serverConfig is null
+                    ? MySqlSslModes.GetDefaultForNewServers()
+                    : MySqlSslModes.GetEffective(serverConfig.MySqlSslMode);
         var mySqlPooling = options.MySqlPooling
             ?? serverConfig?.MySqlPooling
             ?? true;
@@ -1385,7 +1402,7 @@ END
                     serverConfig.AdminPassword = options.AdminPassword!;
                 }
 
-                if (!string.IsNullOrWhiteSpace(options.PostgreSqlSslMode))
+                if (provider == SqlProviders.PostgreSql && !string.IsNullOrWhiteSpace(options.PostgreSqlSslMode))
                 {
                     serverConfig.PostgreSqlSslMode = postgreSqlSslMode;
                 }
@@ -1395,7 +1412,7 @@ END
                     serverConfig.PostgreSqlPooling = options.PostgreSqlPooling.Value;
                 }
 
-                if (!string.IsNullOrWhiteSpace(options.MySqlSslMode))
+                if (provider == SqlProviders.MySql && !string.IsNullOrWhiteSpace(options.MySqlSslMode))
                 {
                     serverConfig.MySqlSslMode = mySqlSslMode;
                 }
@@ -2122,7 +2139,7 @@ END
                 server.AdminUsername = adminUsername!;
             }
 
-            if (!string.IsNullOrWhiteSpace(postgreSqlSslMode))
+            if (normalizedProvider == SqlProviders.PostgreSql && !string.IsNullOrWhiteSpace(postgreSqlSslMode))
             {
                 server.PostgreSqlSslMode = PostgreSqlSslModes.Normalize(postgreSqlSslMode);
             }
@@ -2140,7 +2157,7 @@ END
                 server.PostgreSqlPooling = true;
             }
 
-            if (!string.IsNullOrWhiteSpace(mySqlSslMode))
+            if (normalizedProvider == SqlProviders.MySql && !string.IsNullOrWhiteSpace(mySqlSslMode))
             {
                 server.MySqlSslMode = MySqlSslModes.Normalize(mySqlSslMode);
             }
@@ -2913,7 +2930,7 @@ FROM (
         END AS roles
     FROM mysql.db
     WHERE {MySqlDatabaseNameMatches("Db", databaseName)}
-      AND `User` <> ''
+      AND `User` <> '' AND `Host` = '%'
 ) AS derived
 WHERE derived.roles <> ''
 ORDER BY derived.username, derived.loginname;
@@ -3002,11 +3019,18 @@ ORDER BY derived.username, derived.loginname;
     private static int ResolveMaxRows(CommandOptions options)
         => options.MaxRows is > 0 ? options.MaxRows.Value : QueryResultReader.DefaultMaxRows;
 
+    private static string BuildDatabaseExistsQuery(string provider, string databaseName)
+        => IsSqlServer(provider)
+            ? $"SELECT COUNT(1) FROM sys.databases WHERE name = {QuoteSqlLiteral(databaseName)};"
+            : IsPostgreSql(provider)
+                ? $"SELECT COUNT(1) FROM pg_database WHERE datname = {QuotePostgreSqlLiteral(databaseName)};"
+                : $"SELECT COUNT(1) FROM information_schema.schemata WHERE {MySqlDatabaseNameMatches("schema_name", databaseName)};";
+
     internal static string BuildDatabaseSizesQuery(string provider)
         => SqlProviders.Normalize(provider) switch
         {
             SqlProviders.SqlServer => """
-SELECT DB_NAME(database_id) AS [database], CAST(SUM(size) * 8 AS bigint) AS [size_kb]
+SELECT DB_NAME(database_id) AS [database], SUM(CAST(size AS bigint)) * 8 AS [size_kb]
 FROM sys.master_files
 WHERE database_id > 4
 GROUP BY database_id
@@ -3019,11 +3043,12 @@ WHERE datistemplate = false AND datallowconn = true
 ORDER BY datname;
 """,
             _ => """
-SELECT table_schema AS `database`, ROUND(SUM(data_length + index_length) / 1024) AS `size_kb`
-FROM information_schema.tables
-WHERE table_schema NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')
-GROUP BY table_schema
-ORDER BY table_schema;
+SELECT s.schema_name AS `database`, ROUND(COALESCE(SUM(t.data_length + t.index_length), 0) / 1024) AS `size_kb`
+FROM information_schema.schemata s
+LEFT JOIN information_schema.tables t ON BINARY t.table_schema = BINARY s.schema_name
+WHERE BINARY s.schema_name NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')
+GROUP BY s.schema_name, BINARY s.schema_name
+ORDER BY s.schema_name;
 """
         };
 

@@ -834,9 +834,26 @@
 
   /* ---------- result grids ----------------------------------------------- */
 
+  function cellText(value) {
+    if (value === null || value === undefined) { return ""; }
+    return Array.isArray(value) ? JSON.stringify(value) : String(value);
+  }
+
+  function compareCells(a, b) {
+    var left = cellText(a), right = cellText(b);
+    if (/^[+-]?\d+$/.test(left) && /^[+-]?\d+$/.test(right)) {
+      var x = BigInt(left), y = BigInt(right);
+      return x < y ? -1 : x > y ? 1 : 0;
+    }
+    if (left !== "" && right !== "" && Number.isFinite(Number(left)) && Number.isFinite(Number(right))) {
+      return Number(left) - Number(right);
+    }
+    return left.localeCompare(right);
+  }
+
   function toCsv(columns, rows) {
     function cell(value) {
-      var written = value === null || value === undefined ? "" : String(value);
+      var written = cellText(value);
       return /[",\r\n]/.test(written) ? '"' + written.replace(/"/g, '""') + '"' : written;
     }
     return [columns.map(cell).join(",")]
@@ -868,7 +885,7 @@
    * per-row actions so a result can be acted on where it is read.
    */
   function renderGrid(hostId, options) {
-    var host = $(hostId);
+    var host = typeof hostId === "string" ? $(hostId) : hostId;
     var columns = options.columns || [];
     var rows = options.rows || [];
     var sortIndex = -1;
@@ -899,14 +916,12 @@
       var needle = filter.toLowerCase();
       var kept = needle
         ? rows.filter(function (row) {
-            return row.some(function (cell) { return String(cell === null ? "" : cell).toLowerCase().indexOf(needle) >= 0; });
+            return row.some(function (cell) { return cellText(cell).toLowerCase().indexOf(needle) >= 0; });
           })
         : rows.slice();
       if (sortIndex >= 0) {
         kept.sort(function (left, right) {
-          var a = left[sortIndex], b = right[sortIndex];
-          var numeric = a !== "" && b !== "" && !isNaN(Number(a)) && !isNaN(Number(b));
-          var order = numeric ? Number(a) - Number(b) : String(a).localeCompare(String(b));
+          var order = compareCells(left[sortIndex], right[sortIndex]);
           return sortAscending ? order : -order;
         });
       }
@@ -932,7 +947,7 @@
 
       body.textContent = "";
       shown.forEach(function (row) {
-        var cells = row.map(function (cell) { return el("td", { text: cell === null ? "" : String(cell) }); });
+        var cells = row.map(function (cell) { return el("td", { text: cell === null ? "NULL" : cellText(cell) }); });
         if (options.actions) { cells.push(el("td", { class: "actions" }, options.actions(row))); }
         var line = el("tr", {}, cells);
         if (options.isSelected && options.isSelected(row)) { line.className = "selected"; }
@@ -953,15 +968,28 @@
     draw();
   }
 
-  function renderQueryResult(hostId, payload, name) {
+  function renderQueryResult(hostId, payload, name, note) {
     if (!payload || !payload.success || !payload.data) { return; }
-    renderGrid(hostId, {
-      columns: payload.data.columns || [],
-      rows: payload.data.rows || [],
-      truncated: payload.data.truncated,
-      elapsed: payload.elapsedMs,
-      name: name,
-      emptyText: "No rows returned."
+    var host = $(hostId);
+    host.textContent = "";
+    var results = [payload.data].concat(payload.data.additionalResults || []);
+    results.forEach(function (result, index) {
+      var target = host;
+      if (results.length > 1) {
+        host.appendChild(el("h3", { text: "Result " + (index + 1) }));
+        target = el("div", {});
+        host.appendChild(target);
+      }
+      renderGrid(target, {
+        columns: result.columns,
+        rows: result.rows,
+        truncated: result.truncated,
+        elapsed: payload.elapsedMs,
+        name: results.length === 1 ? name : name + "-" + (index + 1),
+        note: note,
+        emptyText: !result.columns.length && result.recordsAffected >= 0
+          ? result.recordsAffected + " row(s) affected." : "No rows returned."
+      });
     });
   }
 
@@ -1628,18 +1656,25 @@
     return { text: selection || textarea.value, selectionOnly: !!selection };
   }
 
-  // The console can do anything the admin login can, so a write says so before it runs, and
-  // read-only mode refuses outright rather than trusting the confirmation.
+  // Mask ordinary SQL string literals. Keep the original text for dialect-specific
+  // quoting and comments where the server's parsing rules may differ.
+  function guardText(statement) {
+    if (/["`$#\\\[]|--|\/\*/.test(statement)) { return statement; }
+    var masked = statement.replace(/'(?:''|[^'])*'/g, "?");
+    return masked.includes("'") ? statement : masked;
+  }
+
   function allowedToRun(statement) {
-    var writes = WRITE_PATTERN.test(statement);
-    if ($("readOnlyToggle").checked && (writes || !READ_PATTERN.test(statement))) {
+    var sql = guardText(statement);
+    var writes = WRITE_PATTERN.test(sql);
+    if ($("readOnlyToggle").checked && (writes || !READ_PATTERN.test(sql))) {
       toast({ message: "Read-only mode is on, so only SELECT-shaped statements run.",
               details: ["Clear the read-only box to run this."] }, false);
       return false;
     }
     if (!writes || !$("guardToggle").checked) { return true; }
 
-    var unqualified = /\b(update|delete)\b/i.test(statement) && !/\bwhere\b/i.test(statement);
+    var unqualified = /\b(update|delete)\b/i.test(sql) && !/\bwhere\b/i.test(sql);
     var server = selectedServer();
     return confirm(
       (unqualified ? "This UPDATE or DELETE has no WHERE clause.\n\n" : "This statement writes to the database.\n\n")
@@ -1674,6 +1709,7 @@
     }
     if (!allowedToRun(statement.text)) { return; }
 
+    $("queryResult").textContent = "";
     rememberQuery(statement.text.trim());
     $("cancelQueryBtn").hidden = false;
     try {
@@ -1682,18 +1718,10 @@
         query: statement.text,
         maxRows: Number($("queryMax").value) || null
       }, { label: "query" });
-      if (payload && payload.success && payload.data) {
-        renderGrid("queryResult", {
-          columns: payload.data.columns || [],
-          rows: payload.data.rows || [],
-          truncated: payload.data.truncated,
-          elapsed: payload.elapsedMs,
-          name: "query",
-          note: statement.selectionOnly ? "selection only" : null,
-          emptyText: payload.data.recordsAffected >= 0
-            ? payload.data.recordsAffected + " row(s) affected."
-            : "No rows returned."
-        });
+      if (payload && payload.success) {
+        renderQueryResult("queryResult", payload, "query", statement.selectionOnly ? "selection only" : null);
+      } else if (payload) {
+        $("queryResult").textContent = payload.message || "Query failed.";
       }
     } finally {
       $("cancelQueryBtn").hidden = true;

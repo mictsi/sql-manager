@@ -1569,6 +1569,7 @@ internal sealed class SqlManagerApplication
         }
 
         var options = CreateServerScopedOptions(CommandKind.UpdatePassword, configPath, serverConfig);
+        var manualPassword = false;
         var step = 0;
         while (true)
         {
@@ -1577,7 +1578,7 @@ internal sealed class SqlManagerApplication
                 case 0:
                 {
                     var response = _ui.PromptTextWithNavigation("Admin username:", serverConfig.AdminUsername, false);
-                                        if (HandlePromptNavigation(response, ref step, out var exitWizard))
+                    if (HandlePromptNavigation(response, ref step, out var exitWizard))
                     {
                         if (exitWizard)
                         {
@@ -1594,7 +1595,7 @@ internal sealed class SqlManagerApplication
                 case 1:
                 {
                     var response = _ui.PromptSecretWithNavigation("SQL admin password:");
-                                        if (HandlePromptNavigation(response, ref step, out var exitWizard))
+                    if (HandlePromptNavigation(response, ref step, out var exitWizard))
                     {
                         if (exitWizard)
                         {
@@ -1611,7 +1612,7 @@ internal sealed class SqlManagerApplication
                 case 2:
                 {
                     var response = _ui.PromptTextWithNavigation("SQL user name:");
-                                        if (HandlePromptNavigation(response, ref step, out var exitWizard))
+                    if (HandlePromptNavigation(response, ref step, out var exitWizard))
                     {
                         if (exitWizard)
                         {
@@ -1628,7 +1629,7 @@ internal sealed class SqlManagerApplication
                 case 3:
                 {
                     var response = _ui.PromptConfirmWithNavigation("Specify new password manually?", false);
-                                        if (HandlePromptNavigation(response, ref step, out var exitWizard))
+                    if (HandlePromptNavigation(response, ref step, out var exitWizard))
                     {
                         if (exitWizard)
                         {
@@ -1638,7 +1639,8 @@ internal sealed class SqlManagerApplication
                         continue;
                     }
 
-                    if (!response.Value)
+                    manualPassword = response.Value;
+                    if (!manualPassword && serverConfig.TracksUser(options.UserName))
                     {
                         return options;
                     }
@@ -1648,8 +1650,10 @@ internal sealed class SqlManagerApplication
                 }
                 case 4:
                 {
-                    var response = _ui.PromptSecretWithNavigation("New user password:");
-                                        if (HandlePromptNavigation(response, ref step, out var exitWizard))
+                    var response = manualPassword
+                        ? _ui.PromptSecretWithNavigation("New user password:")
+                        : PromptDatabaseWithNavigation(serverConfig);
+                    if (HandlePromptNavigation(response, ref step, out var exitWizard))
                     {
                         if (exitWizard)
                         {
@@ -1659,7 +1663,15 @@ internal sealed class SqlManagerApplication
                         continue;
                     }
 
-                    options.NewUserPassword = response.Value;
+                    if (manualPassword)
+                    {
+                        options.NewUserPassword = response.Value;
+                    }
+                    else
+                    {
+                        options.DatabaseName = response.Value;
+                    }
+
                     return options;
                 }
                 default:

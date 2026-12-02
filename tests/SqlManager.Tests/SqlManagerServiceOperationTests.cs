@@ -2,6 +2,66 @@ namespace SqlManager.Tests;
 
 public sealed class SqlManagerServiceOperationTests
 {
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("missing", false)]
+    [InlineData("LabDB", true)]
+    public async Task UpdatePassword_RequiresStorageBeforeGeneratingForAnUntrackedLogin(string? database, bool exists)
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        fixture.Gateway.ScalarResults.Enqueue(1);
+        fixture.Gateway.ScalarResults.Enqueue(exists ? 1 : 0);
+        var options = fixture.Options(CommandKind.UpdatePassword, options =>
+        {
+            options.UserName = "external_login";
+            options.DatabaseName = database;
+        });
+
+        var result = await fixture.Service.UpdatePasswordAsync(options, TestContext.Current.CancellationToken);
+
+        Assert.Equal(exists, result.Succeeded);
+        var users = (await fixture.LoadAsync()).Servers.Single().Databases.Single().Users;
+        if (exists)
+        {
+            var user = Assert.Single(users, u => u.Username == options.UserName);
+            Assert.False(string.IsNullOrEmpty(user.Password));
+            Assert.Single(fixture.Gateway.NonQueries);
+            Assert.Empty(user.Roles);
+        }
+        else
+        {
+            Assert.Empty(fixture.Gateway.NonQueries);
+            Assert.DoesNotContain(users, u => u.Username == options.UserName);
+        }
+    }
+
+    [Fact]
+    public async Task RunQueryPayload_KeepsNullsArraysAndLaterResultSetsWhenTheFirstIsTruncated()
+    {
+        using var first = new System.Data.DataTable();
+        first.Columns.Add("matrix", typeof(int[,]));
+        first.Columns.Add("optional", typeof(string));
+        first.Columns.Add("literal", typeof(string));
+        first.Rows.Add(new int[,] { { 1, 2 }, { 3, 4 } }, DBNull.Value, "NULL");
+        first.Rows.Add(new int[0, 0], "extra", "row");
+        using var second = new System.Data.DataTable();
+        second.Columns.Add("id", typeof(long));
+        second.Rows.Add(9007199254740993L);
+        await using var reader = new System.Data.DataTableReader([first, second]);
+
+        var results = await QueryResultReader.ReadAsync(reader, 1, TestContext.Current.CancellationToken);
+        var json = System.Text.Json.JsonSerializer.SerializeToElement(ResultPayloads.BuildQueryPayload(results));
+
+        Assert.True(json.GetProperty("truncated").GetBoolean());
+        var row = json.GetProperty("rows")[0];
+        Assert.Equal("[[1,2],[3,4]]", row[0].GetRawText());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, row[1].ValueKind);
+        Assert.Equal("NULL", row[2].GetString());
+        var next = Assert.Single(json.GetProperty("additionalResults").EnumerateArray());
+        Assert.False(next.GetProperty("truncated").GetBoolean());
+        Assert.Equal("9007199254740993", next.GetProperty("rows")[0][0].GetString());
+    }
+
     [Fact]
     public async Task FailedDatabaseListing_PreservesTheRecoveryBackup()
     {

@@ -12,7 +12,14 @@ internal static class ResultPayloads
             columns = resultSet.Columns,
             rows = resultSet.Rows,
             recordsAffected = resultSet.RecordsAffected,
-            truncated = resultSet.Truncated
+            truncated = resultSet.Truncated,
+            additionalResults = resultSet.AdditionalResults.Select(result => new
+            {
+                columns = result.Columns,
+                rows = result.Rows,
+                recordsAffected = result.RecordsAffected,
+                truncated = result.Truncated
+            })
         };
 
     /// <summary>

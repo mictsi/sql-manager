@@ -309,6 +309,10 @@ Run an ad-hoc statement, inline or from a file:
 .\sql-manager.exe run-query --database-name LabDB --query-file .\reports\daily.sql --max-rows 2000 --admin-password "Secret123!"
 ```
 
+A query batch can return several result sets. The row limit applies to each set. With `--json`, the first set is in `data.rows` and later sets are in `data.additionalResults`, in execution order. SQL nulls become JSON `null`, arrays retain their dimensions, and scalar values retain their text representation.
+
+When rotating an untracked login with `update-password`, pass `--database-name` to save a generated password under that database. A caller supplying `--new-user-password` can rotate the login without a saved database entry.
+
 Set a user's access across several databases in one call, revoking one of them:
 
 ```powershell
@@ -354,7 +358,7 @@ Disable config encryption:
 
 - Azure Database for MySQL Flexible Server: use the server FQDN, port `3306`, the admin login shown in Azure, and keep TLS on with `--mysql-ssl-mode required` or `verifyfull`. Leave `--allow-public-key-retrieval false`.
 - Local MySQL or MariaDB: use the local host or VM host name, keep `--mysql-ssl-mode preferred` when the server negotiates TLS, or switch to `disabled` only if the server is intentionally running without TLS. `--allow-public-key-retrieval true` can be needed for local MySQL 8 password auth without TLS.
-- SQL Manager manages MySQL/MariaDB accounts as `'username'@'%'` so the generated login can connect from Azure clients and local tools unless you later tighten the host part manually.
+- SQL Manager manages MySQL/MariaDB accounts as `'username'@'%'` so the generated login can connect from Azure clients and local tools unless you later tighten the host part manually. User listings and synchronization include only accounts with the wildcard host.
 - The MySQL/MariaDB `db_owner` mapping is `GRANT ALL PRIVILEGES ON db.* TO 'username'@'%';`. That is the closest equivalent to the SQL Server-style full-database owner role this tool manages.
 - To create users and grant that access, the admin account you configure for MySQL/MariaDB needs privileges to run `CREATE USER`, `ALTER USER`, `DROP USER`, and `GRANT` on the target databases. Azure Flexible Server admin accounts have the needed rights for this workflow.
 

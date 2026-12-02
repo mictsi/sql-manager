@@ -1755,42 +1755,56 @@ internal sealed class TerminalGuiRunner
     /// </summary>
     private static string FormatQueryResultSet(string message, IReadOnlyList<string> details, QueryResultSet resultSet)
     {
-        const int maxColumnWidth = 40;
         var lines = new List<string> { message };
         lines.AddRange(details);
         lines.Add(string.Empty);
 
+        var index = 0;
+        foreach (var result in resultSet.AllResults())
+        {
+            if (resultSet.AdditionalResults.Count > 0)
+            {
+                lines.Add($"Result {++index}");
+            }
+            AppendQueryTable(lines, result);
+        }
+
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    private static void AppendQueryTable(List<string> lines, QueryResultSet resultSet)
+    {
+        const int maxColumnWidth = 40;
         if (resultSet.Columns.Count == 0)
         {
             lines.Add(resultSet.RecordsAffected >= 0
                 ? $"{resultSet.RecordsAffected} row(s) affected."
                 : "The statement returned no result set.");
-            return string.Join(Environment.NewLine, lines);
+            return;
         }
 
         static string Clip(string value, int width)
             => value.Length <= width ? value : value[..Math.Max(0, width - 1)] + "\u2026";
 
+        var rows = resultSet.Rows.Select(row => row.Select(QueryResultReader.DisplayValue).ToArray()).ToArray();
         var widths = resultSet.Columns
             .Select((column, index) => Math.Min(
                 maxColumnWidth,
-                Math.Max(column.Length, resultSet.Rows.Count == 0 ? 0 : resultSet.Rows.Max(row => (row[index] ?? string.Empty).Length))))
+                Math.Max(column.Length, rows.Length == 0 ? 0 : rows.Max(row => row[index].Length))))
             .ToArray();
 
         lines.Add(string.Join("  ", resultSet.Columns.Select((column, index) => Clip(column, widths[index]).PadRight(widths[index]))));
         lines.Add(string.Join("  ", widths.Select(width => new string('-', width))));
 
-        foreach (var row in resultSet.Rows)
+        foreach (var row in rows)
         {
-            lines.Add(string.Join("  ", row.Select((value, index) => Clip(value ?? string.Empty, widths[index]).PadRight(widths[index]))));
+            lines.Add(string.Join("  ", row.Select((value, index) => Clip(value, widths[index]).PadRight(widths[index]))));
         }
 
         if (resultSet.Rows.Count == 0)
         {
             lines.Add("(no rows)");
         }
-
-        return string.Join(Environment.NewLine, lines);
     }
 
     private void ShowRemoveDatabaseDialog()
@@ -2121,17 +2135,23 @@ internal sealed class TerminalGuiRunner
 
         var adminUserField = CreateTextField(server.AdminUsername);
         var adminPasswordField = CreateSecretField(server.AdminPassword);
+        var databaseField = server.TracksUser(userName) ? null : CreateTextField();
         var newPasswordField = CreateSecretField();
 
         var result = ShowServerDialog(
             "Update Password",
             server,
-            16,
+            databaseField is null ? 16 : 18,
             "Update",
             dialog =>
             {
                 AddValueRow(dialog, 1, "User:", userName);
                 var nextY = AddAdminCredentialSection(dialog, 3, server, adminUserField, adminPasswordField);
+                if (databaseField is not null)
+                {
+                    AddField(dialog, nextY, "Database for generated password:", databaseField);
+                    nextY += 2;
+                }
                 AddPasswordFieldWithGenerateButton(dialog, nextY, "New Password (optional):", newPasswordField, "Update Password");
             },
             () => ExecuteDatabaseSaveOperation(_service.UpdatePasswordAsync(new CommandOptions
@@ -2144,6 +2164,7 @@ internal sealed class TerminalGuiRunner
                 AdminUsername = ResolveAdminUsername(server, adminUserField),
                 AdminPassword = ResolveAdminPassword(server, adminPasswordField),
                 UserName = userName,
+                DatabaseName = databaseField is null ? null : GetText(databaseField),
                 NewUserPassword = GetText(newPasswordField)
             }, _cancellationToken)));
 

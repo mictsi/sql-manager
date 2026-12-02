@@ -186,6 +186,7 @@ internal class PostgreSqlGateway
     {
         var builder = new NpgsqlConnectionStringBuilder
         {
+            ArrayNullabilityMode = ArrayNullabilityMode.PerInstance,
             Host = server,
             Database = database,
             Username = username,
