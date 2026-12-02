@@ -305,7 +305,7 @@ internal sealed class SqlManagerService
                     var database = DeserializeTrashPayload<DatabaseConfig>(trashEntry);
                     var server = ResolveTrashParent(config, trashEntry)
                         ?? throw new UserInputException($"Server '{trashEntry.ParentServerName}' must exist before this database can be restored.");
-                    if (server.Databases.Any(candidate => server.IdentifierComparer.Equals(candidate.DatabaseName, database.DatabaseName)))
+                    if (server.Databases.Any(candidate => server.DatabaseNameComparer.Equals(candidate.DatabaseName, database.DatabaseName)))
                     {
                         throw new UserInputException($"Database '{database.DatabaseName}' already exists in the config.");
                     }
@@ -320,13 +320,13 @@ internal sealed class SqlManagerService
                     var server = ResolveTrashParent(config, trashEntry)
                         ?? throw new UserInputException($"Server '{trashEntry.ParentServerName}' must exist before this user can be restored.");
                     var database = string.IsNullOrEmpty(trashEntry.ParentDatabaseEntryId)
-                        ? server.Databases.FirstOrDefault(candidate => server.IdentifierComparer.Equals(candidate.DatabaseName, trashEntry.ParentDatabaseName) && PredatesDeletion(candidate.VersionHistory, trashEntry))
+                        ? server.Databases.FirstOrDefault(candidate => server.DatabaseNameComparer.Equals(candidate.DatabaseName, trashEntry.ParentDatabaseName) && PredatesDeletion(candidate.VersionHistory, trashEntry))
                         : server.Databases.FirstOrDefault(candidate => candidate.EntryId == trashEntry.ParentDatabaseEntryId);
                     if (database is null)
                     {
                         throw new UserInputException($"The original database '{trashEntry.ParentDatabaseName}' must exist before this user can be restored.");
                     }
-                    if (database.Users.Any(candidate => server.IdentifierComparer.Equals(candidate.Username, user.Username)))
+                    if (database.Users.Any(candidate => server.UserNameComparer.Equals(candidate.Username, user.Username)))
                     {
                         throw new UserInputException($"User '{user.Username}' already exists in database '{database.DatabaseName}'.");
                     }
@@ -435,24 +435,56 @@ internal sealed class SqlManagerService
         int? connectionTimeoutSeconds,
         int? commandTimeoutSeconds,
         string? encryptionPassword,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool preserveOmittedSettings = false)
         => ExecuteAsync(async () =>
         {
             using var configLock = await ConfigStore.AcquireWriteLockAsync(configPath, cancellationToken);
-            var currentName = Require(existingServerIdentifier, "UpdateServer requires an existing server identifier.");
-            var newServerName = Require(serverName, "UpdateServer requires ServerName.");
-            var newAdminUsername = Require(adminUsername, "UpdateServer requires AdminUsername.");
             var config = await LoadEditableConfigAsync(configPath, encryptionPassword, cancellationToken);
+            var selection = preserveOmittedSettings && string.IsNullOrWhiteSpace(existingServerIdentifier)
+                ? config.SelectedServerName : existingServerIdentifier;
+            var currentName = Require(selection, "UpdateServer requires an existing server identifier.");
             var server = FindServer(config, currentName)
                 ?? throw new UserInputException($"Connection '{currentName}' was not found in the config.");
 
             var normalizedProvider = SqlProviders.Normalize(string.IsNullOrWhiteSpace(provider) ? server.Provider : provider);
+            if (preserveOmittedSettings)
+            {
+                if (string.IsNullOrWhiteSpace(serverName))
+                {
+                    serverName = server.ServerName;
+                }
+                if (string.IsNullOrWhiteSpace(adminUsername))
+                {
+                    adminUsername = server.AdminUsername;
+                }
+                if (normalizedProvider == server.Provider)
+                {
+                    port ??= server.Port;
+                    adminDatabase ??= server.AdminDatabase;
+                    postgreSqlSslMode ??= PostgreSqlSslModes.GetEffective(server.PostgreSqlSslMode);
+                    postgreSqlPooling ??= server.PostgreSqlPooling;
+                    mySqlSslMode ??= MySqlSslModes.GetEffective(server.MySqlSslMode);
+                    mySqlPooling ??= server.MySqlPooling;
+                    mySqlAllowPublicKeyRetrieval ??= server.MySqlAllowPublicKeyRetrieval;
+                    sqlServerTrustMode ??= SqlServerTrustModes.GetEffective(server.SqlServerTrustMode);
+                }
+
+                connectionTimeoutSeconds ??= server.ConnectionTimeoutSeconds;
+                commandTimeoutSeconds ??= server.CommandTimeoutSeconds;
+            }
+
+            var newServerName = Require(serverName, "UpdateServer requires ServerName.");
+            var newAdminUsername = Require(adminUsername, "UpdateServer requires AdminUsername.");
             var normalizedAdminDatabase = string.IsNullOrWhiteSpace(adminDatabase)
                 ? SqlProviders.GetDefaultAdminDatabase(normalizedProvider)
                 : adminDatabase!;
 
-            server.ServerIdentifier = currentName;
             server.DisplayName = ResolveUpdatedDisplayName(displayName, server.DisplayName, server.ServerName, newServerName);
+            if (server.Provider != normalizedProvider || server.ServerName != newServerName || server.Port != port)
+            {
+                server.MySqlLowerCaseTableNames = null;
+            }
             server.ServerName = newServerName;
             server.Provider = normalizedProvider;
             server.Port = port;
@@ -463,30 +495,24 @@ internal sealed class SqlManagerService
             // which is what a caller that means it sends. This used to wipe the password whenever
             // a caller updated anything else without retyping it.
             server.AdminPassword = adminPassword ?? server.AdminPassword;
-            server.PostgreSqlSslMode = string.IsNullOrWhiteSpace(postgreSqlSslMode)
-                ? normalizedProvider == SqlProviders.PostgreSql
-                    ? PostgreSqlSslModes.GetDefaultForNewServers()
-                    : string.Empty
-                : PostgreSqlSslModes.Normalize(postgreSqlSslMode);
+            server.PostgreSqlSslMode = normalizedProvider == SqlProviders.PostgreSql
+                ? PostgreSqlSslModes.Normalize(string.IsNullOrWhiteSpace(postgreSqlSslMode) ? PostgreSqlSslModes.GetDefaultForNewServers() : postgreSqlSslMode)
+                : string.Empty;
             server.PostgreSqlPooling = normalizedProvider == SqlProviders.PostgreSql
                 ? postgreSqlPooling ?? true
                 : null;
-            server.MySqlSslMode = string.IsNullOrWhiteSpace(mySqlSslMode)
-                ? normalizedProvider == SqlProviders.MySql
-                    ? MySqlSslModes.GetDefaultForNewServers()
-                    : string.Empty
-                : MySqlSslModes.Normalize(mySqlSslMode);
+            server.MySqlSslMode = normalizedProvider == SqlProviders.MySql
+                ? MySqlSslModes.Normalize(string.IsNullOrWhiteSpace(mySqlSslMode) ? MySqlSslModes.GetDefaultForNewServers() : mySqlSslMode)
+                : string.Empty;
             server.MySqlPooling = normalizedProvider == SqlProviders.MySql
                 ? mySqlPooling ?? true
                 : null;
             server.MySqlAllowPublicKeyRetrieval = normalizedProvider == SqlProviders.MySql
                 ? mySqlAllowPublicKeyRetrieval ?? false
                 : null;
-            server.SqlServerTrustMode = string.IsNullOrWhiteSpace(sqlServerTrustMode)
-                ? normalizedProvider == SqlProviders.SqlServer
-                    ? SqlServerTrustModes.GetDefaultForNewServers()
-                    : string.Empty
-                : SqlServerTrustModes.Normalize(sqlServerTrustMode);
+            server.SqlServerTrustMode = normalizedProvider == SqlProviders.SqlServer
+                ? SqlServerTrustModes.Normalize(string.IsNullOrWhiteSpace(sqlServerTrustMode) ? SqlServerTrustModes.GetDefaultForNewServers() : sqlServerTrustMode)
+                : string.Empty;
             server.ConnectionTimeoutSeconds = connectionTimeoutSeconds is > 0 ? connectionTimeoutSeconds : null;
             server.CommandTimeoutSeconds = commandTimeoutSeconds is > 0 ? commandTimeoutSeconds : null;
             RefreshConnectionStrings(server);
@@ -613,7 +639,7 @@ internal sealed class SqlManagerService
             foreach (var databaseName in databaseNames)
             {
                 var isNewDatabase = !serverConfig.Databases.Any(database =>
-                    serverConfig.IdentifierComparer.Equals(database.DatabaseName, databaseName));
+                    serverConfig.DatabaseNameComparer.Equals(database.DatabaseName, databaseName));
                 var databaseConfig = GetOrCreateDatabase(serverConfig, databaseName);
                 if (isNewDatabase)
                 {
@@ -625,7 +651,7 @@ internal sealed class SqlManagerService
                 foreach (var userRow in userRows)
                 {
                     var isNewUser = !databaseConfig.Users.Any(user =>
-                        serverConfig.IdentifierComparer.Equals(user.Username, userRow.UserName));
+                        serverConfig.UserNameComparer.Equals(user.Username, userRow.UserName));
                     var userConfig = GetOrCreateUser(serverConfig, databaseConfig, userRow.UserName);
                     var roles = SplitRoleList(userRow.Roles);
                     var rolesChanged = !userConfig.Roles.SequenceEqual(roles, StringComparer.OrdinalIgnoreCase);
@@ -648,7 +674,7 @@ internal sealed class SqlManagerService
                 // A user the server no longer reports is recoverable from the trash bin, which
                 // matters because the config is the only place its password is written down.
                 var vanishedUsers = databaseConfig.Users
-                    .Where(user => !userRows.Any(row => serverConfig.IdentifierComparer.Equals(row.UserName, user.Username)))
+                    .Where(user => !userRows.Any(row => serverConfig.UserNameComparer.Equals(row.UserName, user.Username)))
                     .Select(user => user.Username)
                     .ToList();
                 foreach (var vanishedUser in vanishedUsers)
@@ -659,7 +685,7 @@ internal sealed class SqlManagerService
             }
 
             var vanishedDatabases = serverConfig.Databases
-                .Where(database => !databaseNames.Contains(database.DatabaseName, serverConfig.IdentifierComparer))
+                .Where(database => !databaseNames.Contains(database.DatabaseName, serverConfig.DatabaseNameComparer))
                 .Select(database => database.DatabaseName)
                 .ToList();
             foreach (var vanishedDatabase in vanishedDatabases)
@@ -691,7 +717,7 @@ internal sealed class SqlManagerService
     public Task<OperationResult<IReadOnlyList<string>>> ShowDatabasesAsync(CommandOptions options, CancellationToken cancellationToken)
         => ExecuteAsync(async () =>
         {
-            var context = await ResolveContextAndSaveSelectionAsync(options, cancellationToken);
+            var context = await ResolveServerContextAsync(options, persistSelection: false, cancellationToken);
             var adminPassword = Require(context.AdminPassword, "ShowDatabases requires AdminPassword.");
             var databaseNames = await LoadServerDatabaseNamesAsync(context, adminPassword, cancellationToken);
             var message = databaseNames.Count == 0
@@ -703,7 +729,7 @@ internal sealed class SqlManagerService
     public Task<OperationResult<QueryResultSet>> ShowDatabaseSizesAsync(CommandOptions options, CancellationToken cancellationToken)
         => ExecuteAsync(async () =>
         {
-            var context = await ResolveContextAndSaveSelectionAsync(options, cancellationToken);
+            var context = await ResolveServerContextAsync(options, persistSelection: false, cancellationToken);
             var adminPassword = Require(context.AdminPassword, "ShowDatabaseSizes requires AdminPassword.");
             var resultSet = await QueryResultSetAsync(
                 context,
@@ -721,7 +747,7 @@ internal sealed class SqlManagerService
     public Task<OperationResult<QueryResultSet>> ShowTablesAsync(CommandOptions options, CancellationToken cancellationToken)
         => ExecuteAsync(async () =>
         {
-            var context = await ResolveContextAndSaveSelectionAsync(options, cancellationToken);
+            var context = await ResolveServerContextAsync(options, persistSelection: false, cancellationToken);
             var adminPassword = Require(context.AdminPassword, "ShowTables requires AdminPassword.");
             var databaseName = Require(options.DatabaseName, "ShowTables requires DatabaseName.");
             var resultSet = await QueryResultSetAsync(
@@ -741,7 +767,7 @@ internal sealed class SqlManagerService
     public Task<OperationResult<QueryResultSet>> ShowConnectionsAsync(CommandOptions options, CancellationToken cancellationToken)
         => ExecuteAsync(async () =>
         {
-            var context = await ResolveContextAndSaveSelectionAsync(options, cancellationToken);
+            var context = await ResolveServerContextAsync(options, persistSelection: false, cancellationToken);
             var adminPassword = Require(context.AdminPassword, "ShowConnections requires AdminPassword.");
             var resultSet = await QueryResultSetAsync(
                 context,
@@ -760,7 +786,7 @@ internal sealed class SqlManagerService
     public Task<OperationResult<QueryResultSet>> RunQueryAsync(CommandOptions options, CancellationToken cancellationToken)
         => ExecuteAsync(async () =>
         {
-            var context = await ResolveContextAndSaveSelectionAsync(options, cancellationToken);
+            var context = await ResolveServerContextAsync(options, persistSelection: false, cancellationToken);
             var adminPassword = Require(context.AdminPassword, "RunQuery requires AdminPassword.");
             var query = Require(options.Query, "RunQuery requires Query.");
             var databaseName = string.IsNullOrWhiteSpace(options.DatabaseName)
@@ -838,7 +864,7 @@ END
                 var databaseExists = await ExecuteScalarIntAsync(
                     context,
                     adminPassword,
-                    $"SELECT COUNT(1) FROM information_schema.schemata WHERE schema_name = {QuoteMySqlLiteral(databaseName)};",
+                    $"SELECT COUNT(1) FROM information_schema.schemata WHERE {MySqlDatabaseNameMatches("schema_name", databaseName)};",
                     context.AdminDatabase,
                     cancellationToken) > 0;
 
@@ -873,7 +899,7 @@ END
                 ? $"SELECT COUNT(1) FROM sys.databases WHERE name = {QuoteSqlLiteral(databaseName)};"
                 : IsPostgreSql(context.Provider)
                     ? $"SELECT COUNT(1) FROM pg_database WHERE datname = {QuotePostgreSqlLiteral(databaseName)};"
-                    : $"SELECT COUNT(1) FROM information_schema.schemata WHERE schema_name = {QuoteMySqlLiteral(databaseName)};";
+                    : $"SELECT COUNT(1) FROM information_schema.schemata WHERE {MySqlDatabaseNameMatches("schema_name", databaseName)};";
             var databaseExists = await ExecuteScalarIntAsync(
                 context,
                 adminPassword,
@@ -942,15 +968,14 @@ END
 
             var resolvedPassword = ResolveRequestedPassword(options.NewUserPassword, loginExists, context.ServerConfig, userName);
             await EnsureServerLoginAsync(context, adminPassword, databaseName, userName, resolvedPassword.Password, loginExists, !string.IsNullOrWhiteSpace(options.NewUserPassword), cancellationToken);
-            if (loginExists && !string.IsNullOrWhiteSpace(options.NewUserPassword) && context.ServerConfig is not null)
+            var serverConfig = GetOrCreateServer(context);
+            if (!loginExists || !string.IsNullOrWhiteSpace(options.NewUserPassword))
             {
-                UpdateUserPasswordInConfig(context.ServerConfig, userName, resolvedPassword.Password);
-                await SaveEditableConfigAsync(options.ConfigPath, context.Config, options.EncryptionPassword, cancellationToken);
+                await SaveLoginPasswordAsync(options, context, serverConfig, databaseName, userName, resolvedPassword.Password);
             }
             var membershipQuery = BuildRoleMembershipSyncQuery(context, databaseName, userName, roles, failIfUserMissing: false);
             await ExecuteNonQueryAsync(context, adminPassword, membershipQuery, GetAdministrativeExecutionDatabase(context, databaseName), cancellationToken);
 
-            var serverConfig = GetOrCreateServer(context);
             var databaseConfig = GetOrCreateDatabase(serverConfig, databaseName);
             var userConfig = GetOrCreateUser(serverConfig, databaseConfig, userName);
             userConfig.Password = resolvedPassword.Password;
@@ -1012,6 +1037,7 @@ END
                     : "Password was set from the supplied NewUserPassword value.";
 
                 await EnsureServerLoginAsync(context, adminPassword, firstAssignedDatabase, userName, passwordForConfig, false, false, cancellationToken);
+                await SaveLoginPasswordAsync(options, context, serverConfig, firstAssignedDatabase, userName, passwordForConfig);
             }
             else if (!string.IsNullOrWhiteSpace(options.NewUserPassword))
             {
@@ -1019,8 +1045,7 @@ END
                 passwordMessage = "Password was set from the supplied NewUserPassword value.";
 
                 await EnsureServerLoginAsync(context, adminPassword, assignments[0].DatabaseName, userName, passwordForConfig, true, true, cancellationToken);
-                UpdateUserPasswordInConfig(serverConfig, userName, passwordForConfig);
-                await SaveEditableConfigAsync(options.ConfigPath, context.Config, options.EncryptionPassword, cancellationToken);
+                await SaveLoginPasswordAsync(options, context, serverConfig, assignments[0].DatabaseName, userName, passwordForConfig);
             }
             else if (!string.IsNullOrWhiteSpace(knownPassword))
             {
@@ -1037,22 +1062,23 @@ END
                 {
                     await RemoveDatabaseUserAsync(context, adminPassword, assignment.DatabaseName, userName, cancellationToken);
                     SoftDeleteUsersFromConfigDatabases(context.Config, serverConfig, userName, [assignment.DatabaseName], options.EncryptionPassword);
-                    continue;
+                }
+                else
+                {
+                    var syncQuery = BuildRoleMembershipSyncQuery(context, assignment.DatabaseName, userName, assignment.Roles, failIfUserMissing: false);
+                    await ExecuteNonQueryAsync(context, adminPassword, syncQuery, GetAdministrativeExecutionDatabase(context, assignment.DatabaseName), cancellationToken);
+
+                    var databaseConfig = GetOrCreateDatabase(serverConfig, assignment.DatabaseName);
+                    var userConfig = GetOrCreateUser(serverConfig, databaseConfig, userName);
+                    userConfig.Password = passwordForConfig;
+                    userConfig.Roles = assignment.Roles.ToList();
+                    userConfig.ConnectionString = BuildConnectionString(context, assignment.DatabaseName, userName, passwordForConfig);
+                    AddVersion(userConfig.VersionHistory, "User access updated.", BuildUserVersionDetails(serverConfig, databaseConfig, userConfig));
                 }
 
-                var syncQuery = BuildRoleMembershipSyncQuery(context, assignment.DatabaseName, userName, assignment.Roles, failIfUserMissing: false);
-                await ExecuteNonQueryAsync(context, adminPassword, syncQuery, GetAdministrativeExecutionDatabase(context, assignment.DatabaseName), cancellationToken);
-
-                var databaseConfig = GetOrCreateDatabase(serverConfig, assignment.DatabaseName);
-                var userConfig = GetOrCreateUser(serverConfig, databaseConfig, userName);
-                userConfig.Password = passwordForConfig;
-                userConfig.Roles = assignment.Roles.ToList();
-                userConfig.ConnectionString = BuildConnectionString(context, assignment.DatabaseName, userName, passwordForConfig);
-                AddVersion(userConfig.VersionHistory, "User access updated.", BuildUserVersionDetails(serverConfig, databaseConfig, userConfig));
+                // Each assignment is committed independently by the database server.
+                await SaveEditableConfigAsync(options.ConfigPath, context.Config, options.EncryptionPassword, CancellationToken.None);
             }
-
-            context.Config.SelectedServerName = context.ServerIdentifier;
-            await SaveEditableConfigAsync(options.ConfigPath, context.Config, options.EncryptionPassword, cancellationToken);
 
             var assignmentSummary = string.Join(", ",
                 assignments.Select(assignment => $"{assignment.DatabaseName}=[{(assignment.Roles.Count == 0 ? "no access" : string.Join('/', assignment.Roles))}]")
@@ -1125,7 +1151,7 @@ END
     public Task<OperationResult<IReadOnlyList<DatabaseUserRow>>> ShowUsersAsync(CommandOptions options, CancellationToken cancellationToken)
         => ExecuteAsync(async () =>
         {
-            var context = await ResolveContextAndSaveSelectionAsync(options, cancellationToken);
+            var context = await ResolveServerContextAsync(options, persistSelection: false, cancellationToken);
             var adminPassword = Require(context.AdminPassword, "ShowUsers requires AdminPassword.");
             var databaseName = Require(options.DatabaseName, "ShowUsers requires DatabaseName.");
             var rows = await QueryDatabaseUsersAsync(context, adminPassword, databaseName, cancellationToken);
@@ -1175,7 +1201,7 @@ END
             IReadOnlyList<string> selectedDatabases = [];
             if (!removeServerLogin)
             {
-                selectedDatabases = GetRequestedDatabaseNames(options, context.Provider);
+                selectedDatabases = GetRequestedDatabaseNames(options, GetOrCreateServer(context).DatabaseNameComparer);
             }
             else if (IsSqlServer(context.Provider))
             {
@@ -1240,7 +1266,7 @@ END
             UpdateUserPasswordInConfig(serverConfig, userName, newPassword);
             foreach (var database in serverConfig.Databases)
             {
-                foreach (var user in database.Users.Where(candidate => serverConfig.IdentifierComparer.Equals(candidate.Username, userName)))
+                foreach (var user in database.Users.Where(candidate => serverConfig.UserNameComparer.Equals(candidate.Username, userName)))
                 {
                     AddVersion(user.VersionHistory, "Password updated.", BuildUserVersionDetails(serverConfig, database, user));
                 }
@@ -1254,14 +1280,6 @@ END
                     ? "Password was generated automatically."
                     : "Password was set from the supplied value.");
         });
-
-    // Listing and query commands only write the config while resolving the selection.
-    // Release the lock before waiting for a potentially long-running query.
-    private async Task<ResolvedServerContext> ResolveContextAndSaveSelectionAsync(CommandOptions options, CancellationToken cancellationToken)
-    {
-        using var configLock = await ConfigStore.AcquireWriteLockAsync(options.ConfigPath, cancellationToken);
-        return await ResolveServerContextAsync(options, persistSelection: true, cancellationToken);
-    }
 
     private async Task<ResolvedServerContext> ResolveServerContextAsync(CommandOptions options, bool persistSelection, CancellationToken cancellationToken, bool requireAdminUsername = true)
     {
@@ -1407,11 +1425,9 @@ END
                     serverConfig.CommandTimeoutSeconds = options.CommandTimeoutSeconds.Value;
                 }
             }
-
-            await SaveEditableConfigAsync(options.ConfigPath, config, options.EncryptionPassword, cancellationToken);
         }
 
-        return new ResolvedServerContext(
+        var context = new ResolvedServerContext(
             config,
             serverConfig,
             serverIdentifier,
@@ -1430,6 +1446,16 @@ END
             mySqlAllowPublicKeyRetrieval,
             sqlServerTrustMode,
             options.AdminPassword);
+
+        if (persistSelection && provider == SqlProviders.MySql && !string.IsNullOrEmpty(context.AdminPassword))
+        {
+            var caseMode = await ExecuteScalarIntAsync(context, context.AdminPassword, "SELECT @@lower_case_table_names;", context.AdminDatabase, cancellationToken);
+            var trackedServer = GetOrCreateServer(context);
+            trackedServer.MySqlLowerCaseTableNames = caseMode;
+            context = context with { ServerConfig = trackedServer };
+        }
+
+        return context;
     }
 
     private async Task<SqlManagerConfig> LoadDisplayConfigAsync(string configPath, string? encryptionPassword, CancellationToken cancellationToken)
@@ -1553,6 +1579,7 @@ END
             {
                 EntryId = server.EntryId,
                 HasTransientEntryId = server.HasTransientEntryId,
+                MySqlLowerCaseTableNames = server.MySqlLowerCaseTableNames,
                 ServerIdentifier = server.ServerIdentifier,
                 DisplayName = server.DisplayName,
                 ServerName = server.ServerName,
@@ -2217,7 +2244,7 @@ END
 
     private static DatabaseConfig GetOrCreateDatabase(ServerConfig server, string databaseName)
     {
-        var database = server.Databases.FirstOrDefault(item => server.IdentifierComparer.Equals(item.DatabaseName, databaseName));
+        var database = server.Databases.FirstOrDefault(item => server.DatabaseNameComparer.Equals(item.DatabaseName, databaseName));
         if (database is null)
         {
             database = new DatabaseConfig { DatabaseName = databaseName };
@@ -2229,7 +2256,7 @@ END
 
     private static UserConfig GetOrCreateUser(ServerConfig server, DatabaseConfig database, string userName)
     {
-        var user = database.Users.FirstOrDefault(item => server.IdentifierComparer.Equals(item.Username, userName));
+        var user = database.Users.FirstOrDefault(item => server.UserNameComparer.Equals(item.Username, userName));
         if (user is null)
         {
             user = new UserConfig { Username = userName };
@@ -2249,12 +2276,12 @@ END
         foreach (var database in serverConfig.Databases)
         {
             if (!string.IsNullOrWhiteSpace(databaseName)
-                && !serverConfig.IdentifierComparer.Equals(database.DatabaseName, databaseName))
+                && !serverConfig.DatabaseNameComparer.Equals(database.DatabaseName, databaseName))
             {
                 continue;
             }
 
-            var password = database.Users.FirstOrDefault(user => serverConfig.IdentifierComparer.Equals(user.Username, userName) && !string.IsNullOrWhiteSpace(user.Password))?.Password;
+            var password = database.Users.FirstOrDefault(user => serverConfig.UserNameComparer.Equals(user.Username, userName) && !string.IsNullOrWhiteSpace(user.Password))?.Password;
             if (!string.IsNullOrWhiteSpace(password))
             {
                 return password;
@@ -2290,7 +2317,7 @@ END
 
     private void SoftDeleteDatabase(SqlManagerConfig config, ServerConfig server, string databaseName, string? encryptionPassword)
     {
-        var database = server.Databases.FirstOrDefault(candidate => server.IdentifierComparer.Equals(candidate.DatabaseName, databaseName));
+        var database = server.Databases.FirstOrDefault(candidate => server.DatabaseNameComparer.Equals(candidate.DatabaseName, databaseName));
         if (database is null)
         {
             return;
@@ -2298,7 +2325,7 @@ END
 
         AddVersion(database.VersionHistory, "Moved to trash.", BuildDatabaseVersionDetails(server, database));
         config.Trash.Add(CreateTrashEntry(TrashEntryTypeDatabase, database.EntryId, database.DatabaseName, ServerConnections.GetIdentifier(server), string.Empty, BuildDatabaseVersionDetails(server, database), SerializeTrashPayload(database), database.VersionHistory, server.EntryId));
-        server.Databases = server.Databases.Where(candidate => !server.IdentifierComparer.Equals(candidate.DatabaseName, databaseName)).ToList();
+        server.Databases = server.Databases.Where(candidate => !server.DatabaseNameComparer.Equals(candidate.DatabaseName, databaseName)).ToList();
     }
 
     private void SoftDeleteUsersFromConfigDatabases(SqlManagerConfig config, ServerConfig server, string userName, IReadOnlyCollection<string>? databaseNames, string? encryptionPassword)
@@ -2306,19 +2333,19 @@ END
         foreach (var database in server.Databases)
         {
             if (databaseNames is not null
-                && !databaseNames.Contains(database.DatabaseName, server.IdentifierComparer))
+                && !databaseNames.Contains(database.DatabaseName, server.DatabaseNameComparer))
             {
                 continue;
             }
 
-            var removedUsers = database.Users.Where(user => server.IdentifierComparer.Equals(user.Username, userName)).ToList();
+            var removedUsers = database.Users.Where(user => server.UserNameComparer.Equals(user.Username, userName)).ToList();
             foreach (var user in removedUsers)
             {
                 AddVersion(user.VersionHistory, "Moved to trash.", BuildUserVersionDetails(server, database, user));
                 config.Trash.Add(CreateTrashEntry(TrashEntryTypeUser, user.EntryId, user.Username, ServerConnections.GetIdentifier(server), database.DatabaseName, BuildUserVersionDetails(server, database, user), SerializeTrashPayload(user), user.VersionHistory, server.EntryId, database.EntryId));
             }
 
-            database.Users = database.Users.Where(user => !server.IdentifierComparer.Equals(user.Username, userName)).ToList();
+            database.Users = database.Users.Where(user => !server.UserNameComparer.Equals(user.Username, userName)).ToList();
         }
     }
 
@@ -2338,11 +2365,21 @@ END
             VersionHistory = versionHistory.Select(CloneVersion).ToList()
         };
 
+    private async Task SaveLoginPasswordAsync(CommandOptions options, ResolvedServerContext context, ServerConfig server, string databaseName, string userName, string password)
+    {
+        // The login exists even if its first grant fails or the caller cancels next.
+        var database = GetOrCreateDatabase(server, databaseName);
+        var user = GetOrCreateUser(server, database, userName);
+        UpdateUserPasswordInConfig(server, userName, password);
+        AddVersion(user.VersionHistory, "Server login password saved.", BuildUserVersionDetails(server, database, user));
+        await SaveEditableConfigAsync(options.ConfigPath, context.Config, options.EncryptionPassword, CancellationToken.None);
+    }
+
     private static void UpdateUserPasswordInConfig(ServerConfig server, string userName, string password)
     {
         foreach (var database in server.Databases)
         {
-            foreach (var user in database.Users.Where(user => server.IdentifierComparer.Equals(user.Username, userName)))
+            foreach (var user in database.Users.Where(user => server.UserNameComparer.Equals(user.Username, userName)))
             {
                 user.Password = password;
                 user.ConnectionString = BuildConnectionString(server, database.DatabaseName, userName, password);
@@ -2583,7 +2620,7 @@ END
         }
     }
 
-    private static List<string> GetRequestedDatabaseNames(CommandOptions options, string provider)
+    private static List<string> GetRequestedDatabaseNames(CommandOptions options, StringComparer comparer)
     {
         var databaseNames = options.DatabaseNames.Count > 0
             ? options.DatabaseNames
@@ -2593,7 +2630,7 @@ END
 
         var normalized = databaseNames
             .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(SqlProviders.GetIdentifierComparer(provider))
+            .Distinct(comparer)
             .ToList();
 
         if (options.RemovalScope == RemovalScope.Database && normalized.Count == 0)
@@ -2875,7 +2912,7 @@ FROM (
             ELSE ''
         END AS roles
     FROM mysql.db
-    WHERE Db = {QuoteMySqlLiteral(databaseName)}
+    WHERE {MySqlDatabaseNameMatches("Db", databaseName)}
       AND `User` <> ''
 ) AS derived
 WHERE derived.roles <> ''
@@ -3013,7 +3050,7 @@ ORDER BY schemaname, relname;
             _ => $"""
 SELECT table_name AS `table`, table_rows AS `rows`, ROUND((data_length + index_length) / 1024) AS `size_kb`
 FROM information_schema.tables
-WHERE table_schema = {QuoteMySqlLiteral(databaseName)} AND table_type = 'BASE TABLE'
+WHERE {MySqlDatabaseNameMatches("table_schema", databaseName)} AND table_type = 'BASE TABLE'
 ORDER BY table_name;
 """
         };
@@ -3199,6 +3236,12 @@ ORDER BY id;
 
     private static string QuoteMySqlAccount(string userName)
         => $"{QuoteMySqlLiteral(userName)}@'%'";
+
+    private static string MySqlDatabaseNameMatches(string column, string databaseName)
+    {
+        var name = QuoteMySqlLiteral(databaseName);
+        return $"IF(@@lower_case_table_names = 0, BINARY {column} = BINARY {name}, LOWER({column}) = LOWER({name}))";
+    }
 
     private static string BuildMySqlDatabaseScope(string databaseName)
         => $"{QuoteMySqlIdentifier(databaseName)}.*";

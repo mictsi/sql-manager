@@ -109,6 +109,21 @@ internal sealed class ParsedArguments
 
 internal static class CommandLineParser
 {
+    private static readonly HashSet<string> KnownOptions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "access", "action", "admindatabase", "adminpassword", "adminuser", "adminusername", "all",
+        "allowpublickey", "allowpublickeyretrieval", "alltrash", "commandtimeout", "config", "configpassword",
+        "configpath", "connectiontimeout", "database", "databasename", "databaseroles", "displayname",
+        "emptytrash", "encryptionpassword", "entryid", "file", "format", "identifier", "json",
+        "maintenancedatabase", "maintenancedb", "maxrows", "mysqlsslmode", "newuserpassword", "nobrowser",
+        "noninteractive", "olderthan", "olderthandays", "output", "outputformat", "pooling", "port",
+        "provider", "query", "queryfile", "quiet", "removalscope", "removeserverlogin", "retention",
+        "retentiondays", "roles", "server", "serverid", "serveridentifier", "servername", "serverprovider",
+        "sql", "sqladmin", "sqlfile", "sslmode", "statement", "term", "theme", "themename", "timeout", "top",
+        "trashid", "trashretentiondays", "trustmode", "trustservercertificate", "ui", "uiport",
+        "unlockpassword", "user", "username", "userpassword", "v", "version", "webport",
+    };
+
     public static OperationResult<ParsedArguments> Parse(string[] args, string defaultConfigPath)
     {
         try
@@ -286,6 +301,11 @@ internal static class CommandLineParser
                 index++;
                 value = args[index];
             }
+        }
+
+        if (!KnownOptions.Contains(key))
+        {
+            throw new InvalidOperationException($"Unknown option '{token.Split('=')[0]}'.");
         }
 
         if (!optionMap.TryGetValue(key, out var values))

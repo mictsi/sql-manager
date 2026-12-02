@@ -627,7 +627,7 @@
     var seen = Object.create(null);
     function add(name) {
       if (!name) { return; }
-      var key = server.provider === "postgresql" ? name : name.toLowerCase();
+      var key = server.caseSensitiveDatabaseNames ? name : name.toLowerCase();
       if (seen[key]) { return; }
       seen[key] = true;
       names.push(name);
@@ -1475,6 +1475,12 @@
 
       var payload = await api(action.endpoint, action.scoped ? scoped(body) : body, { label: action.title.toLowerCase() });
       if (payload && payload.success && action.invalidates) { forgetDatabases(connectionKey); }
+      if (payload && payload.success && action.endpoint.startsWith("/api/users/") &&
+          action.endpoint !== "/api/users/test-login" && state.connectionKey === connectionKey) {
+        var hadUserList = $("userResult").hasChildNodes();
+        clearResults();
+        if (hadUserList && currentDatabase()) { await showUsers(); }
+      }
       return payload;
     }, action.submit, action.rebuild ? { field: "provider", build: action.rebuild } : null);
   }

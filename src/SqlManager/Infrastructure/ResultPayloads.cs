@@ -153,6 +153,7 @@ internal static class ResultPayloads
             servers = config.Servers.Select(server => new
             {
                 serverIdentifier = ServerConnections.GetIdentifier(server),
+                caseSensitiveDatabaseNames = server.DatabaseNameComparer == StringComparer.Ordinal,
                 entryId = server.HasTransientEntryId ? null : server.EntryId,
                 version = server.VersionHistory.LastOrDefault()?.VersionNumber,
                 displayName = ServerConnections.GetDisplayName(server),

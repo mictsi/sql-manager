@@ -20,9 +20,6 @@ internal static class SqlProviders
                 _ => throw new UserInputException($"Unsupported provider '{value}'. Use sqlserver, postgresql, or mysql.")
             };
 
-    public static StringComparer GetIdentifierComparer(string provider)
-        => Normalize(provider) == PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
-
     public static string GetDisplayName(string provider)
         => Normalize(provider) switch
         {
@@ -80,7 +77,20 @@ internal sealed class SqlTimeoutConfig
 internal sealed class ServerConfig
 {
     [JsonIgnore]
-    public StringComparer IdentifierComparer => SqlProviders.GetIdentifierComparer(Provider);
+    public StringComparer DatabaseNameComparer => SqlProviders.Normalize(Provider) switch
+    {
+        SqlProviders.PostgreSql => StringComparer.Ordinal,
+        SqlProviders.MySql when MySqlLowerCaseTableNames is null or 0 => StringComparer.Ordinal,
+        _ => StringComparer.OrdinalIgnoreCase
+    };
+
+    [JsonIgnore]
+    public StringComparer UserNameComparer => SqlProviders.Normalize(Provider) == SqlProviders.SqlServer
+        ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MySqlLowerCaseTableNames { get; set; }
+
     [JsonIgnore]
     public bool HasTransientEntryId { get; set; }
     public string EntryId { get; set; } = Guid.NewGuid().ToString("N");

@@ -3,6 +3,16 @@ namespace SqlManager.Tests;
 public sealed class CommandLineParserTests
 {
     [Fact]
+    public void Parse_RejectsMisspelledRemovalScopeBeforeDispatch()
+    {
+        var result = CommandLineParser.Parse(
+            ["remove-user", "--removal-scop", "Database", "--database", "LabDB"], "config.json");
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("--removal-scop", result.Message);
+    }
+
+    [Fact]
     public void Parse_ReadsProviderPortAndAdminDatabaseOptions()
     {
         var result = CommandLineParser.Parse(

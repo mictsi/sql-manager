@@ -3,6 +3,31 @@ namespace SqlManager.Tests;
 public sealed class SqlManagerServiceOperationTests
 {
     [Fact]
+    public async Task FailedDatabaseListing_PreservesTheRecoveryBackup()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync(config => config.Servers[0].AdminPassword = "");
+        var token = TestContext.Current.CancellationToken;
+        var backup = fixture.ConfigPath + ConfigStore.BackupSuffix;
+        await File.WriteAllTextAsync(backup, """{"servers":[]}""", token);
+        var before = await File.ReadAllBytesAsync(backup, token);
+        var result = await fixture.Service.ShowDatabasesAsync(fixture.Options(CommandKind.ShowDatabases), token);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(before, await File.ReadAllBytesAsync(backup, token));
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    public void MySqlNameComparison_UsesServerModeForDatabasesAndExactCaseForUsers(int mode, bool equal)
+    {
+        var server = new ServerConfig { Provider = SqlProviders.MySql, MySqlLowerCaseTableNames = mode };
+        Assert.Equal(equal, server.DatabaseNameComparer.Equals("ledger", "LEDGER"));
+        Assert.False(server.UserNameComparer.Equals("reader", "READER"));
+    }
+
+    [Fact]
     public async Task RemoveServerAsync_MovesConnectionToTrashWithoutTouchingTheLiveServer()
     {
         await using var fixture = await ConfigFixture.CreateAsync();

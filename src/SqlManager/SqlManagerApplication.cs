@@ -344,7 +344,7 @@ internal sealed class SqlManagerApplication
             options.ConnectionTimeoutSeconds,
             options.CommandTimeoutSeconds,
             options.EncryptionPassword,
-            cancellationToken);
+            cancellationToken, preserveOmittedSettings: true);
 
     /// <summary>
     /// Text mode prints the message unless <c>--quiet</c> asked for silence; failures always
@@ -494,7 +494,7 @@ internal sealed class SqlManagerApplication
 
     private async Task TryHydrateStoredAdminCredentialsAsync(CommandOptions options, CancellationToken cancellationToken)
     {
-        if (options.Command is CommandKind.Help or CommandKind.Tui or CommandKind.ViewConfig or CommandKind.SelectServer
+        if (options.Command is CommandKind.EditServer or CommandKind.Help or CommandKind.Tui or CommandKind.ViewConfig or CommandKind.SelectServer
             or CommandKind.RemoveServer or CommandKind.SetTheme or CommandKind.ShowTrash or CommandKind.RestoreTrash
             or CommandKind.PurgeTrash or CommandKind.SetTrashRetention
             or CommandKind.EnableConfigEncryption or CommandKind.DisableConfigEncryption or CommandKind.MigrateConfigEncryptionFormat)
@@ -534,13 +534,7 @@ internal sealed class SqlManagerApplication
         }
 
         options.ServerIdentifier ??= ServerConnections.GetIdentifier(server);
-        if (options.Command != CommandKind.EditServer)
-        {
-            // edit-server derives the label from the (possibly renamed) host when none is supplied,
-            // so pre-filling the stored one here would pin it to the old name forever.
-            options.DisplayName ??= ServerConnections.GetDisplayName(server);
-        }
-
+        options.DisplayName ??= ServerConnections.GetDisplayName(server);
         options.ServerName ??= server.ServerName;
         options.Provider ??= server.Provider;
         options.Port ??= server.Port;
@@ -1679,7 +1673,7 @@ internal sealed class SqlManagerApplication
         var databaseNames = serverConfig.Databases
             .Select(database => database.DatabaseName)
             .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(serverConfig.IdentifierComparer)
+            .Distinct(serverConfig.DatabaseNameComparer)
             .ToList();
         if (databaseNames.Count == 0)
         {

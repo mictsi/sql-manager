@@ -189,6 +189,7 @@ internal sealed class ConfigStore
                 DisplayName = serverNode["displayName"]?.GetValue<string>() ?? string.Empty,
                 ServerName = serverNode["serverName"]?.GetValue<string>() ?? string.Empty,
                 Provider = serverNode["provider"]?.GetValue<string>() ?? SqlProviders.SqlServer,
+                MySqlLowerCaseTableNames = serverNode["mySqlLowerCaseTableNames"]?.GetValue<int?>(),
                 Port = serverNode["port"]?.GetValue<int?>(),
                 AdminDatabase = serverNode["adminDatabase"]?.GetValue<string>() ?? string.Empty,
                 AdminUsername = serverNode["adminUsername"]?.GetValue<string>() ?? string.Empty,
