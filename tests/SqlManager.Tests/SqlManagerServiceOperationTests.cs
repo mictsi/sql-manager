@@ -639,6 +639,94 @@ public sealed class SqlManagerServiceOperationTests
         Assert.Equal(2, (await fixture.LoadAsync()).Trash.Count);
     }
 
+    [Fact]
+    public async Task ConcurrentAddsRetainEveryConnection()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        var operations = Enumerable.Range(1, 8).Select(index => fixture.Service.AddServerAsync(
+            fixture.Options(CommandKind.AddServer, options => options.ServerName = $"host-{index}"), token));
+        var results = await Task.WhenAll(operations);
+        Assert.All(results, result => Assert.True(result.Succeeded, result.Message));
+        var config = await fixture.LoadAsync();
+        Assert.Equal(9, config.Servers.Count);
+        Assert.Equal(9, config.Servers.Select(server => server.ServerIdentifier).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task SelectingAnIdentifierWinsOverAnEarlierNumericHostname()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync(config => config.Servers[0].ServerName = "2");
+        var added = await fixture.Service.AddServerAsync(
+            fixture.Options(CommandKind.AddServer, options => options.ServerName = "wanted"),
+            TestContext.Current.CancellationToken);
+        Assert.True(added.Succeeded, added.Message);
+        var result = await fixture.Service.SelectServerAsync(
+            fixture.Options(CommandKind.SelectServer, options => options.ServerIdentifier = "2"),
+            TestContext.Current.CancellationToken);
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal("2", (await fixture.LoadAsync()).SelectedServerName);
+    }
+
+    [Fact]
+    public async Task RestoreRefusesAReplacementParentWithTheSameSelectionKey()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        fixture.Gateway.ScalarResults.Enqueue(1);
+        var removed = await fixture.Service.RemoveDatabaseAsync(
+            fixture.Options(CommandKind.RemoveDatabase, options => options.DatabaseName = "LabDB"), token);
+        Assert.True(removed.Succeeded, removed.Message);
+        var trash = Assert.Single((await fixture.LoadAsync()).Trash);
+        Assert.NotEmpty(trash.ParentServerEntryId);
+        await fixture.Service.RemoveServerAsync(fixture.Options(CommandKind.RemoveServer, options => options.ServerIdentifier = "1"), token);
+        await fixture.Service.AddServerAsync(fixture.Options(CommandKind.AddServer, options => options.ServerName = "replacement"), token);
+        var result = await fixture.Service.RestoreTrashItemAsync(fixture.ConfigPath, trash.TrashId, null, token);
+        Assert.False(result.Succeeded);
+        var stored = await fixture.LoadAsync();
+        Assert.Empty(Assert.Single(stored.Servers).Databases);
+        Assert.Contains(stored.Trash, entry => entry.TrashId == trash.TrashId);
+    }
+
+    [Fact]
+    public async Task WebSyncUsesTheHeaderPasswordWithoutSavingIt()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        using var secret = new ProtectedSessionSecret();
+        var endpoints = new WebUiEndpoints(fixture.Service, fixture.ConfigPath, secret);
+        var (_, result, _) = await endpoints.DispatchAsync("/api/servers/sync", "POST",
+            """{"serverIdentifier":"1","adminPassword":"override-for-this-call"}""", TestContext.Current.CancellationToken);
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal("override-for-this-call", fixture.Gateway.LastListingPassword);
+        Assert.Equal("ServerAdminSecret123!", Assert.Single((await fixture.LoadAsync()).Servers).AdminPassword);
+        Assert.DoesNotContain("override-for-this-call", await File.ReadAllTextAsync(fixture.ConfigPath + ".bak", TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RotatingAnExistingLoginRefreshesPasswordsInOtherDatabases(bool createUser)
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        fixture.Gateway.ScalarResults.Enqueue(1);
+        var options = fixture.Options(createUser ? CommandKind.CreateUser : CommandKind.SetUserAccess, o =>
+        {
+            o.UserName = "lab_reader";
+            o.DatabaseName = "OtherDB";
+            o.Roles = ["db_owner"];
+            o.DatabaseRoleAssignments = [new DatabaseRoleAssignment("OtherDB", ["db_owner"])];
+            o.NewUserPassword = "new-password";
+        });
+        var result = createUser
+            ? await fixture.Service.CreateUserAsync(options, token)
+            : await fixture.Service.SetUserAccessAsync(options, token);
+        Assert.True(result.Succeeded, result.Message);
+        var databases = Assert.Single((await fixture.LoadAsync()).Servers).Databases;
+        Assert.Equal(2, databases.Count);
+        Assert.All(databases, database => Assert.Equal("new-password", Assert.Single(database.Users).Password));
+    }
+
     private static TrashEntry Trashed(string displayName, DateTimeOffset deletedAt)
         => new()
         {

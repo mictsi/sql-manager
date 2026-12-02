@@ -159,6 +159,11 @@ function ConvertTo-CurrentConfig {
         [object]$ImportedConfig
     )
 
+    if ($ImportedConfig.PSObject.Properties['encryptedPayload'] -or
+        ($ImportedConfig.PSObject.Properties['encryptPasswords'] -and $ImportedConfig.encryptPasswords)) {
+        throw 'Use the .NET SQL Manager to open an encrypted config.'
+    }
+
     if ($ImportedConfig.PSObject.Properties.Name -contains 'servers') {
         if (-not ($ImportedConfig.PSObject.Properties.Name -contains 'selectedServerName')) {
             $ImportedConfig | Add-Member -NotePropertyName selectedServerName -NotePropertyValue ''
@@ -1104,80 +1109,91 @@ function Sync-ServerToConfig {
     Write-Host "Synchronized $($databaseRows.Count) database(s) and $userCount user record(s) from '$Server'."
 }
 
-Ensure-SqlServerModule
+if ($Action -notin @('InitConfig', 'AddServer', 'SelectServer')) {
+    Ensure-SqlServerModule
+}
 
-switch ($Action) {
-    'InitConfig' {
-        Initialize-ConfigFile -Path $ConfigPath -Server $ServerName -Username $AdminUsername
-    }
-    'AddServer' {
-        if (-not $ServerName) {
-            throw 'AddServer requires ServerName.'
+# Use the same lock as the .NET client for the entire read/modify/write operation.
+$lockPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ConfigPath) + '.lock'
+[void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($lockPath))
+$configLock = [System.IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+try {
+    switch ($Action) {
+        'InitConfig' {
+            Initialize-ConfigFile -Path $ConfigPath -Server $ServerName -Username $AdminUsername
         }
+        'AddServer' {
+            if (-not $ServerName) {
+                throw 'AddServer requires ServerName.'
+            }
 
-        Add-ConfigServer -Path $ConfigPath -Server $ServerName -Username $AdminUsername
-    }
-    'SelectServer' {
-        if (-not $ServerName) {
-            throw 'SelectServer requires ServerName.'
+            Add-ConfigServer -Path $ConfigPath -Server $ServerName -Username $AdminUsername
         }
+        'SelectServer' {
+            if (-not $ServerName) {
+                throw 'SelectServer requires ServerName.'
+            }
 
-        Select-ConfigServer -Path $ConfigPath -Server $ServerName
-    }
-    'SyncServer' {
-        $serverContext = Resolve-ServerContext -Path $ConfigPath -Server $ServerName -Username $AdminUsername -PersistSelection
-        if (-not $serverContext.ServerName -or -not $serverContext.AdminUsername -or -not $AdminPassword) {
-            throw 'SyncServer requires AdminPassword, plus ServerName/AdminUsername either as parameters or already stored in the config.'
+            Select-ConfigServer -Path $ConfigPath -Server $ServerName
         }
+        'SyncServer' {
+            $serverContext = Resolve-ServerContext -Path $ConfigPath -Server $ServerName -Username $AdminUsername -PersistSelection
+            if (-not $serverContext.ServerName -or -not $serverContext.AdminUsername -or -not $AdminPassword) {
+                throw 'SyncServer requires AdminPassword, plus ServerName/AdminUsername either as parameters or already stored in the config.'
+            }
 
-        Sync-ServerToConfig -Path $ConfigPath -Server $serverContext.ServerName -Username $serverContext.AdminUsername -Password $AdminPassword
-    }
-    'CreateDatabase' {
-        $serverContext = Resolve-ServerContext -Path $ConfigPath -Server $ServerName -Username $AdminUsername -PersistSelection
-        if (-not $serverContext.ServerName -or -not $serverContext.AdminUsername -or -not $AdminPassword -or -not $DatabaseName) {
-            throw 'CreateDatabase requires AdminPassword and DatabaseName, plus ServerName/AdminUsername either as parameters or already stored in the config.'
+            Sync-ServerToConfig -Path $ConfigPath -Server $serverContext.ServerName -Username $serverContext.AdminUsername -Password $AdminPassword
         }
+        'CreateDatabase' {
+            $serverContext = Resolve-ServerContext -Path $ConfigPath -Server $ServerName -Username $AdminUsername -PersistSelection
+            if (-not $serverContext.ServerName -or -not $serverContext.AdminUsername -or -not $AdminPassword -or -not $DatabaseName) {
+                throw 'CreateDatabase requires AdminPassword and DatabaseName, plus ServerName/AdminUsername either as parameters or already stored in the config.'
+            }
 
-        Create-Database -Path $ConfigPath -Server $serverContext.ServerName -Username $serverContext.AdminUsername -Password $AdminPassword -Database $DatabaseName
-    }
-    'CreateUser' {
-        $serverContext = Resolve-ServerContext -Path $ConfigPath -Server $ServerName -Username $AdminUsername -PersistSelection
-        if (-not $serverContext.ServerName -or -not $serverContext.AdminUsername -or -not $AdminPassword -or -not $DatabaseName -or -not $UserName -or -not $Roles) {
-            throw 'CreateUser requires AdminPassword, DatabaseName, UserName, and Roles, plus ServerName/AdminUsername either as parameters or already stored in the config.'
+            Create-Database -Path $ConfigPath -Server $serverContext.ServerName -Username $serverContext.AdminUsername -Password $AdminPassword -Database $DatabaseName
         }
+        'CreateUser' {
+            $serverContext = Resolve-ServerContext -Path $ConfigPath -Server $ServerName -Username $AdminUsername -PersistSelection
+            if (-not $serverContext.ServerName -or -not $serverContext.AdminUsername -or -not $AdminPassword -or -not $DatabaseName -or -not $UserName -or -not $Roles) {
+                throw 'CreateUser requires AdminPassword, DatabaseName, UserName, and Roles, plus ServerName/AdminUsername either as parameters or already stored in the config.'
+            }
 
-        Create-DatabaseUser -Path $ConfigPath -Server $serverContext.ServerName -Username $serverContext.AdminUsername -Password $AdminPassword -Database $DatabaseName -NewUser $UserName -DatabaseRoles $Roles -RequestedPassword $NewUserPassword
-    }
-    'AddRole' {
-        $serverContext = Resolve-ServerContext -Path $ConfigPath -Server $ServerName -Username $AdminUsername -PersistSelection
-        if (-not $serverContext.ServerName -or -not $serverContext.AdminUsername -or -not $AdminPassword -or -not $DatabaseName -or -not $UserName -or -not $Roles) {
-            throw 'AddRole requires AdminPassword, DatabaseName, UserName, and Roles, plus ServerName/AdminUsername either as parameters or already stored in the config.'
+            Create-DatabaseUser -Path $ConfigPath -Server $serverContext.ServerName -Username $serverContext.AdminUsername -Password $AdminPassword -Database $DatabaseName -NewUser $UserName -DatabaseRoles $Roles -RequestedPassword $NewUserPassword
         }
+        'AddRole' {
+            $serverContext = Resolve-ServerContext -Path $ConfigPath -Server $ServerName -Username $AdminUsername -PersistSelection
+            if (-not $serverContext.ServerName -or -not $serverContext.AdminUsername -or -not $AdminPassword -or -not $DatabaseName -or -not $UserName -or -not $Roles) {
+                throw 'AddRole requires AdminPassword, DatabaseName, UserName, and Roles, plus ServerName/AdminUsername either as parameters or already stored in the config.'
+            }
 
-        Add-DatabaseRole -Path $ConfigPath -Server $serverContext.ServerName -Username $serverContext.AdminUsername -Password $AdminPassword -Database $DatabaseName -ExistingUser $UserName -DatabaseRoles $Roles
-    }
-    'ShowUsers' {
-        $serverContext = Resolve-ServerContext -Path $ConfigPath -Server $ServerName -Username $AdminUsername -PersistSelection
-        if (-not $serverContext.ServerName -or -not $serverContext.AdminUsername -or -not $AdminPassword -or -not $DatabaseName) {
-            throw 'ShowUsers requires AdminPassword and DatabaseName, plus ServerName/AdminUsername either as parameters or already stored in the config.'
+            Add-DatabaseRole -Path $ConfigPath -Server $serverContext.ServerName -Username $serverContext.AdminUsername -Password $AdminPassword -Database $DatabaseName -ExistingUser $UserName -DatabaseRoles $Roles
         }
+        'ShowUsers' {
+            $serverContext = Resolve-ServerContext -Path $ConfigPath -Server $ServerName -Username $AdminUsername -PersistSelection
+            if (-not $serverContext.ServerName -or -not $serverContext.AdminUsername -or -not $AdminPassword -or -not $DatabaseName) {
+                throw 'ShowUsers requires AdminPassword and DatabaseName, plus ServerName/AdminUsername either as parameters or already stored in the config.'
+            }
 
-        Show-DatabaseUsers -Server $serverContext.ServerName -Username $serverContext.AdminUsername -Password $AdminPassword -Database $DatabaseName
-    }
-    'RemoveUser' {
-        $serverContext = Resolve-ServerContext -Path $ConfigPath -Server $ServerName -Username $AdminUsername -PersistSelection
-        if (-not $serverContext.ServerName -or -not $serverContext.AdminUsername -or -not $AdminPassword -or -not $UserName) {
-            throw 'RemoveUser requires AdminPassword and UserName, plus ServerName/AdminUsername either as parameters or already stored in the config.'
+            Show-DatabaseUsers -Server $serverContext.ServerName -Username $serverContext.AdminUsername -Password $AdminPassword -Database $DatabaseName
         }
+        'RemoveUser' {
+            $serverContext = Resolve-ServerContext -Path $ConfigPath -Server $ServerName -Username $AdminUsername -PersistSelection
+            if (-not $serverContext.ServerName -or -not $serverContext.AdminUsername -or -not $AdminPassword -or -not $UserName) {
+                throw 'RemoveUser requires AdminPassword and UserName, plus ServerName/AdminUsername either as parameters or already stored in the config.'
+            }
 
-        Remove-DatabaseUser -Path $ConfigPath -Server $serverContext.ServerName -Username $serverContext.AdminUsername -Password $AdminPassword -TargetUser $UserName -Database $DatabaseName -Scope $RemovalScope
-    }
-    'UpdatePassword' {
-        $serverContext = Resolve-ServerContext -Path $ConfigPath -Server $ServerName -Username $AdminUsername -PersistSelection
-        if (-not $serverContext.ServerName -or -not $serverContext.AdminUsername -or -not $AdminPassword -or -not $UserName) {
-            throw 'UpdatePassword requires AdminPassword and UserName, plus ServerName/AdminUsername either as parameters or already stored in the config.'
+            Remove-DatabaseUser -Path $ConfigPath -Server $serverContext.ServerName -Username $serverContext.AdminUsername -Password $AdminPassword -TargetUser $UserName -Database $DatabaseName -Scope $RemovalScope
         }
+        'UpdatePassword' {
+            $serverContext = Resolve-ServerContext -Path $ConfigPath -Server $ServerName -Username $AdminUsername -PersistSelection
+            if (-not $serverContext.ServerName -or -not $serverContext.AdminUsername -or -not $AdminPassword -or -not $UserName) {
+                throw 'UpdatePassword requires AdminPassword and UserName, plus ServerName/AdminUsername either as parameters or already stored in the config.'
+            }
 
-        Update-LoginPassword -Path $ConfigPath -Server $serverContext.ServerName -Username $serverContext.AdminUsername -Password $AdminPassword -TargetUser $UserName -RequestedPassword $NewUserPassword
+            Update-LoginPassword -Path $ConfigPath -Server $serverContext.ServerName -Username $serverContext.AdminUsername -Password $AdminPassword -TargetUser $UserName -RequestedPassword $NewUserPassword
+        }
     }
+}
+finally {
+    $configLock.Dispose()
 }

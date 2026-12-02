@@ -132,6 +132,8 @@ internal sealed class TrashEntry
     public string EntryType { get; set; } = string.Empty;
     public string EntryId { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
+    public string ParentServerEntryId { get; set; } = string.Empty;
+    public string ParentDatabaseEntryId { get; set; } = string.Empty;
     public string ParentServerName { get; set; } = string.Empty;
     public string ParentDatabaseName { get; set; } = string.Empty;
     public string DeletedAtUtc { get; set; } = string.Empty;
@@ -169,7 +171,8 @@ internal sealed record ResolvedServerContext(
     string MySqlSslMode,
     bool MySqlPooling,
     bool MySqlAllowPublicKeyRetrieval,
-    string SqlServerTrustMode);
+    string SqlServerTrustMode,
+    string? AdminPasswordToSave = null);
 
 internal static class ServerConnections
 {
@@ -255,22 +258,9 @@ internal static class ServerConnections
         }
 
         var hostMatches = servers
-            .Where(server => server.ServerName.Equals(selectionKey, StringComparison.OrdinalIgnoreCase))
+            .Where(server => string.Equals(server.ServerName, selectionKey, StringComparison.OrdinalIgnoreCase))
             .ToList();
         return hostMatches.Count == 1 ? hostMatches[0] : null;
-    }
-
-    public static bool MatchesSelectionKey(string? selectionKey, string? serverIdentifier, string? serverName)
-    {
-        if (string.IsNullOrWhiteSpace(selectionKey))
-        {
-            return false;
-        }
-
-        return (!string.IsNullOrWhiteSpace(serverIdentifier)
-                && serverIdentifier.Equals(selectionKey, StringComparison.OrdinalIgnoreCase))
-            || (!string.IsNullOrWhiteSpace(serverName)
-                && serverName.Equals(selectionKey, StringComparison.OrdinalIgnoreCase));
     }
 
     private static int AllocateNextIdentifier(ISet<int> usedIdentifiers)

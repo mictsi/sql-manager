@@ -10,6 +10,7 @@ internal sealed class RecordingSqlServerGateway : SqlServerGateway
     public List<(string Query, string Database)> ScalarQueries { get; } = [];
     public List<(string Query, string Database, int MaxRows)> ResultSetQueries { get; } = [];
     public Queue<int> ScalarResults { get; } = new();
+    public string? LastListingPassword { get; private set; }
     public IReadOnlyList<string> DatabaseNames { get; set; } = [];
     public IReadOnlyList<DatabaseUserRow> UserRows { get; set; } = [];
     public QueryResultSet ResultSet { get; set; } = new([], [], 0, false);
@@ -27,7 +28,10 @@ internal sealed class RecordingSqlServerGateway : SqlServerGateway
     }
 
     public override Task<IReadOnlyList<string>> QueryNamesAsync(string server, int? port, string username, string password, string query, string database, SqlTimeoutConfig timeouts, string trustMode, CancellationToken cancellationToken)
-        => Task.FromResult(DatabaseNames);
+    {
+        LastListingPassword = password;
+        return Task.FromResult(DatabaseNames);
+    }
 
     public override Task<IReadOnlyList<DatabaseUserRow>> QueryDatabaseUsersAsync(string server, int? port, string username, string password, string database, SqlTimeoutConfig timeouts, string trustMode, CancellationToken cancellationToken)
         => Task.FromResult(UserRows);

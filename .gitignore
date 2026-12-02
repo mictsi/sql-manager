@@ -59,6 +59,7 @@ nunit-*.xml
 
 # Local SQL Manager credentials and backups
 sql-config.json
+sql-config.json.lock
 sql-config.json.bak
 sql-config.json.*.tmp
 sql-config.*Z*.json

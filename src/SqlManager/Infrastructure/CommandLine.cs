@@ -69,6 +69,7 @@ internal sealed class CommandOptions
     public string? AdminDatabase { get; set; }
     public string? AdminUsername { get; set; }
     public string? AdminPassword { get; set; }
+    public string? SessionAdminPassword { get; set; }
     public string? PostgreSqlSslMode { get; set; }
     public bool? PostgreSqlPooling { get; set; }
     public string? MySqlSslMode { get; set; }

@@ -20,7 +20,7 @@ internal sealed class ConfigStore
             return CreateDefaultConfig();
         }
 
-        await using var stream = File.OpenRead(path);
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         var root = await JsonNode.ParseAsync(stream, cancellationToken: cancellationToken);
         if (root is null)
         {
@@ -35,6 +35,27 @@ internal sealed class ConfigStore
 
         Normalize(config);
         return config;
+    }
+
+    // The config itself is replaced on save. Keep a separate lock file at a stable path
+    // so every writer holds the same OS lock from its first read through its last write.
+    internal static async Task<FileStream> AcquireWriteLockAsync(string path, CancellationToken cancellationToken)
+    {
+        var lockPath = Path.GetFullPath(path) + ".lock";
+        Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException exception) when ((exception.HResult & 0xffff) is 11 or 32 or 33 or 35)
+            {
+                // Sharing violations on Windows, EAGAIN/EWOULDBLOCK on Unix.
+                await Task.Delay(50, cancellationToken);
+            }
+        }
     }
 
     public async Task SaveAsync(string path, SqlManagerConfig config, CancellationToken cancellationToken)
@@ -364,6 +385,8 @@ internal sealed class ConfigStore
                 EntryType = node["entryType"]?.GetValue<string>() ?? string.Empty,
                 EntryId = node["entryId"]?.GetValue<string>() ?? string.Empty,
                 DisplayName = node["displayName"]?.GetValue<string>() ?? string.Empty,
+                ParentServerEntryId = node["parentServerEntryId"]?.GetValue<string>() ?? string.Empty,
+                ParentDatabaseEntryId = node["parentDatabaseEntryId"]?.GetValue<string>() ?? string.Empty,
                 ParentServerName = node["parentServerName"]?.GetValue<string>() ?? string.Empty,
                 ParentDatabaseName = node["parentDatabaseName"]?.GetValue<string>() ?? string.Empty,
                 DeletedAtUtc = node["deletedAtUtc"]?.GetValue<string>() ?? string.Empty,
@@ -401,16 +424,12 @@ internal sealed class ConfigStore
 
         var desiredSelectedServer = config.SelectedServerName;
         var usedIdentifiers = new HashSet<int>();
-        ServerConfig? selectedServer = null;
+        var selectedServer = ServerConnections.FindBySelectionKey(config.Servers, desiredSelectedServer);
         foreach (var server in config.Servers)
         {
             var existingIdentifier = server.ServerIdentifier;
             server.EntryId = string.IsNullOrWhiteSpace(server.EntryId) ? Guid.NewGuid().ToString("N") : server.EntryId;
             server.ServerIdentifier = ServerConnections.NormalizeExistingIdentifier(existingIdentifier, usedIdentifiers);
-            if (selectedServer is null && ServerConnections.MatchesSelectionKey(desiredSelectedServer, existingIdentifier, server.ServerName))
-            {
-                selectedServer = server;
-            }
 
             server.DisplayName = string.IsNullOrWhiteSpace(server.DisplayName) ? server.ServerName : server.DisplayName.Trim();
             server.ServerName ??= string.Empty;

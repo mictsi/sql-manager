@@ -24,6 +24,8 @@ When config encryption is disabled, stored admin and user passwords may be writt
 
 Every save writes to a temporary file and then replaces the config, keeping the previous revision as `sql-config.json.bak`. That backup holds the same secrets as the config itself, so treat it with the same care and include it in any cleanup.
 
+Writers coordinate through a sibling `.lock` file. Leave it in place while SQL Manager is running. The operating system releases the lock when the process exits.
+
 The web UI binds to loopback only and never listens on an external interface. Each run mints a single-use session token that is printed with the URL and required on every API call, so the printed URL is itself a credential: anyone who has it can administer your servers for as long as the process runs. Do not paste it into a chat, an issue, or a shared terminal recording.
 
 ## Repository Layout
@@ -478,7 +480,7 @@ Notes:
 - **The theme paints both front ends.** The Config panel previews a theme as you move through the list and writes it with **Save theme**. The page derives its panels, borders, and muted text from the palette the terminal UI uses, lifting any colour that would otherwise be unreadable against that background
 - Enabling encryption from the Config panel keeps the session unlocked with the password you just typed, so the next write is not refused. Disabling it clears the held password
 - While an encrypted config is locked, reads still work but writes are refused; the Config panel shows a banner saying so
-- The header password applies to the selected connection and clears when the connection changes. Testing or syncing a different row uses its stored credentials
+- The header password applies only to requests for the selected connection and clears when the connection changes. To save a new credential, use **Edit connection**. Testing or syncing a different row uses its stored credentials
 - Both `127.0.0.1` and `localhost` work; any other host name is refused, which closes the DNS-rebinding path
 - Requests are handled one at a time because they all read and write the same config file. They are accepted concurrently so that **Cancel** can be heard, but only one runs at a time
 - The active tab, the chosen database, and the query history live in `sessionStorage`, which is per browser tab and cleared when it closes. So does the session token the launch URL carried; the admin password never is
