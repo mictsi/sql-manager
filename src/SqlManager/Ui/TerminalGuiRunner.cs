@@ -819,7 +819,8 @@ internal sealed class TerminalGuiRunner
                 Command = CommandKind.SelectServer,
                 ConfigPath = _configPath,
                 EncryptionPassword = GetConfigEncryptionPassword(),
-                ServerIdentifier = ServerConnections.GetIdentifier(selectedServer)
+                ServerIdentifier = ServerConnections.GetIdentifier(selectedServer),
+                ExpectedTargetRevision = ServerConnections.GetTargetRevision(selectedServer)
             }, _cancellationToken),
             "Select Active Server",
             "Saving selected server...");
@@ -907,6 +908,7 @@ internal sealed class TerminalGuiRunner
         var serverEditorChooserX = serverEditorFieldX + serverEditorValueWidth + 1;
 
         var isEdit = existingServer is not null;
+        var originalRevision = existingServer is null ? null : ServerConnections.GetTargetRevision(existingServer);
         var selectedProvider = SqlProviders.Normalize(existingServer?.Provider);
         var identifierField = CreateTextField(existingServer is null
             ? ServerConnections.GetNextIdentifier(_config.Servers)
@@ -1304,10 +1306,9 @@ internal sealed class TerminalGuiRunner
                             draft.ConnectionTimeoutSeconds,
                             draft.CommandTimeoutSeconds,
                             GetConfigEncryptionPassword(),
-                            _cancellationToken),
-                        title: "Edit Server",
-                        newActiveServer: serverIdentifier,
-                        selectServerAfterSuccess: true)
+                            _cancellationToken,
+                            expectedTargetRevision: originalRevision),
+                        title: "Edit Server")
                     : ExecuteOperation(
                         _service.AddServerAsync(new CommandOptions
                         {
@@ -1338,6 +1339,8 @@ internal sealed class TerminalGuiRunner
                 if (result is not null && !result.Succeeded && result.Result is not null)
                 {
                     ShowResult(result.Result);
+                    ReloadAndRefresh();
+                    result = null;
                     return;
                 }
 
@@ -1424,6 +1427,7 @@ internal sealed class TerminalGuiRunner
                     ConfigPath = _configPath,
                     EncryptionPassword = GetConfigEncryptionPassword(),
                     ServerIdentifier = ServerConnections.GetIdentifier(server),
+                    ExpectedTargetRevision = ServerConnections.GetTargetRevision(server),
                     ServerName = server.ServerName,
                     AdminUsername = ResolveAdminUsername(server, adminUserField),
                     AdminPassword = ResolveAdminPassword(server, adminPasswordField)
@@ -1464,6 +1468,7 @@ internal sealed class TerminalGuiRunner
                 ConfigPath = _configPath,
                 EncryptionPassword = GetConfigEncryptionPassword(),
                 ServerIdentifier = ServerConnections.GetIdentifier(server),
+                ExpectedTargetRevision = ServerConnections.GetTargetRevision(server),
                 ServerName = server.ServerName,
                 AdminUsername = ResolveAdminUsername(server, adminUserField),
                 AdminPassword = ResolveAdminPassword(server, adminPasswordField),
@@ -1493,6 +1498,7 @@ internal sealed class TerminalGuiRunner
                 ConfigPath = _configPath,
                 EncryptionPassword = GetConfigEncryptionPassword(),
                 ServerIdentifier = ServerConnections.GetIdentifier(server),
+                ExpectedTargetRevision = ServerConnections.GetTargetRevision(server),
                 ServerName = server.ServerName,
                 AdminUsername = ResolveAdminUsername(server, adminUserField),
                 AdminPassword = ResolveAdminPassword(server, adminPasswordField)
@@ -1540,7 +1546,8 @@ internal sealed class TerminalGuiRunner
                     Command = CommandKind.RemoveServer,
                     ConfigPath = _configPath,
                     EncryptionPassword = GetConfigEncryptionPassword(),
-                    ServerIdentifier = ServerConnections.GetIdentifier(server)
+                    ServerIdentifier = ServerConnections.GetIdentifier(server),
+                    ExpectedTargetRevision = ServerConnections.GetTargetRevision(server)
                 }, _cancellationToken),
                 "Removing",
                 "Removing the connection from the config..."));
@@ -1578,6 +1585,7 @@ internal sealed class TerminalGuiRunner
                     ConfigPath = _configPath,
                     EncryptionPassword = GetConfigEncryptionPassword(),
                     ServerIdentifier = ServerConnections.GetIdentifier(server),
+                    ExpectedTargetRevision = ServerConnections.GetTargetRevision(server),
                     ServerName = server.ServerName,
                     AdminUsername = ResolveAdminUsername(server, adminUserField),
                     AdminPassword = ResolveAdminPassword(server, adminPasswordField)
@@ -1652,6 +1660,7 @@ internal sealed class TerminalGuiRunner
             ConfigPath = _configPath,
             EncryptionPassword = GetConfigEncryptionPassword(),
             ServerIdentifier = ServerConnections.GetIdentifier(server),
+            ExpectedTargetRevision = ServerConnections.GetTargetRevision(server),
             ServerName = server.ServerName
         };
 
@@ -1855,6 +1864,7 @@ internal sealed class TerminalGuiRunner
                 ConfigPath = _configPath,
                 EncryptionPassword = GetConfigEncryptionPassword(),
                 ServerIdentifier = ServerConnections.GetIdentifier(server),
+                ExpectedTargetRevision = ServerConnections.GetTargetRevision(server),
                 ServerName = server.ServerName,
                 AdminUsername = ResolveAdminUsername(server, adminUserField),
                 AdminPassword = ResolveAdminPassword(server, adminPasswordField),
@@ -1939,6 +1949,7 @@ internal sealed class TerminalGuiRunner
                 ConfigPath = _configPath,
                 EncryptionPassword = GetConfigEncryptionPassword(),
                 ServerIdentifier = ServerConnections.GetIdentifier(server),
+                ExpectedTargetRevision = ServerConnections.GetTargetRevision(server),
                 ServerName = server.ServerName,
                 AdminUsername = ResolveAdminUsername(server, adminUserField),
                 AdminPassword = ResolveAdminPassword(server, adminPasswordField),
@@ -2009,6 +2020,7 @@ internal sealed class TerminalGuiRunner
                     ConfigPath = _configPath,
                     EncryptionPassword = GetConfigEncryptionPassword(),
                     ServerIdentifier = ServerConnections.GetIdentifier(server),
+                    ExpectedTargetRevision = ServerConnections.GetTargetRevision(server),
                     ServerName = server.ServerName,
                     DatabaseName = databaseName,
                     UserName = userName,
@@ -2090,6 +2102,7 @@ internal sealed class TerminalGuiRunner
                         X = 3,
                         Y = currentY,
                         Width = Dim.Fill(4),
+                        HotKeySpecifier = new System.Text.Rune(0xffff),
                         Text = database.DatabaseName,
                         Value = existingDatabases.Contains(database.DatabaseName) ? CheckState.Checked : CheckState.UnChecked,
                         TabStop = TabBehavior.TabStop
@@ -2118,6 +2131,7 @@ internal sealed class TerminalGuiRunner
                     ConfigPath = _configPath,
                     EncryptionPassword = GetConfigEncryptionPassword(),
                     ServerIdentifier = ServerConnections.GetIdentifier(server),
+                    ExpectedTargetRevision = ServerConnections.GetTargetRevision(server),
                     ServerName = server.ServerName,
                     AdminUsername = ResolveAdminUsername(server, adminUserField),
                     AdminPassword = ResolveAdminPassword(server, adminPasswordField),
@@ -2175,6 +2189,7 @@ internal sealed class TerminalGuiRunner
                 ConfigPath = _configPath,
                 EncryptionPassword = GetConfigEncryptionPassword(),
                 ServerIdentifier = ServerConnections.GetIdentifier(server),
+                ExpectedTargetRevision = ServerConnections.GetTargetRevision(server),
                 ServerName = server.ServerName,
                 AdminUsername = ResolveAdminUsername(server, adminUserField),
                 AdminPassword = ResolveAdminPassword(server, adminPasswordField),
@@ -2228,7 +2243,9 @@ internal sealed class TerminalGuiRunner
                     currentY += 3;
                 }
 
-                AddAlignedText(dialog, currentY, "Select roles per database. Leave all roles unchecked to remove database access.");
+                AddAlignedText(dialog, currentY, fixedUserName is null
+                    ? "Select roles to grant. Existing access is kept."
+                    : "Edit roles. Clearing all roles on a row removes access to that database.");
                 currentY += 2;
 
                 var matrixFrame = new FrameView
@@ -2249,6 +2266,12 @@ internal sealed class TerminalGuiRunner
                     matrixViewport.Add(new Label { X = 55, Y = 0, Text = "Writer" });
                 }
 
+                var focusedDatabase = new Label
+                {
+                    X = DialogLabelX, Y = currentY + matrixViewportHeight + 2,
+                    Width = Dim.Fill(2), Height = 2, HotKeySpecifier = new System.Text.Rune(0xffff)
+                };
+                dialog.Add(focusedDatabase);
                 var rowY = 1;
                 foreach (var database in server.Databases.OrderBy(database => database.DatabaseName, StringComparer.OrdinalIgnoreCase))
                 {
@@ -2260,44 +2283,56 @@ internal sealed class TerminalGuiRunner
                         new CheckBox { X = 30, Y = rowY, Width = 3, Height = 1, Text = string.Empty, Value = roles.Contains("db_owner") ? CheckState.Checked : CheckState.UnChecked, TabStop = TabBehavior.TabStop },
                         supportsReadWriteRoles ? new CheckBox { X = 42, Y = rowY, Width = 3, Height = 1, Text = string.Empty, Value = roles.Contains("db_datareader") ? CheckState.Checked : CheckState.UnChecked, TabStop = TabBehavior.TabStop } : null,
                         supportsReadWriteRoles ? new CheckBox { X = 55, Y = rowY, Width = 3, Height = 1, Text = string.Empty, Value = roles.Contains("db_datawriter") ? CheckState.Checked : CheckState.UnChecked, TabStop = TabBehavior.TabStop } : null);
-                    matrixViewport.Add(new Label { X = 1, Y = rowY, Width = 27, Text = database.DatabaseName });
-                    matrixViewport.Add(row.OwnerCheckBox);
-                    if (row.ReaderCheckBox is not null)
+                    matrixViewport.Add(new Label
                     {
-                        matrixViewport.Add(row.ReaderCheckBox);
-                    }
-
-                    if (row.WriterCheckBox is not null)
+                        X = 1, Y = rowY, Width = 27, Height = 1, HotKeySpecifier = new System.Text.Rune(0xffff),
+                        Text = FormatDatabaseLabel(database.DatabaseName)
+                    });
+                    foreach (var box in new[] { row.OwnerCheckBox, row.ReaderCheckBox, row.WriterCheckBox }.OfType<CheckBox>())
                     {
-                        matrixViewport.Add(row.WriterCheckBox);
+                        matrixViewport.Add(box);
+                        ScrollToFocus(matrixViewport, box);
+                        box.HasFocusChanged += (_, _) =>
+                        {
+                            if (box.HasFocus) focusedDatabase.Text = database.DatabaseName;
+                        };
                     }
 
                     roleRows.Add(row);
                     rowY++;
                 }
 
-                foreach (var checkBox in matrixViewport.SubViews.OfType<CheckBox>())
-                {
-                    ScrollToFocus(matrixViewport, checkBox);
-                }
                 matrixFrame.Add(matrixViewport);
                 dialog.Add(matrixFrame);
             },
             () =>
             {
                 var userName = fixedUserName ?? GetRequiredText(userField!, "User name is required.");
-                var assignments = roleRows.Select(row => row.ToAssignment()).ToList();
-                if (assignments.All(assignment => assignment.Roles.Count == 0))
+                var assignments = ChangedAssignments(roleRows.Select(row => row.ToAssignment()), existingRoleLookup);
+                if (assignments.Count == 0)
                 {
-                    throw new UserInputException("Select at least one database role, or use Remove User to remove the login entirely.");
+                    throw new UserInputException(fixedUserName is null ? "Select at least one role to grant." : "No roles have changed.");
+                }
+
+                var preview = string.Join(Environment.NewLine, assignments.Select(a => a.Roles.Count == 0
+                    ? $"Remove access to '{a.DatabaseName}'"
+                    : $"'{a.DatabaseName}'   {string.Join(", ", a.Roles)}"));
+                var action = fixedUserName is null ? "Grant roles" : "Replace roles";
+                var passwordNote = passwordField is not null && GetText(passwordField).Length > 0
+                    ? " The supplied password will also be set for this login." : string.Empty;
+                if (ShowChoiceDialog("Review access", $"{action} for '{userName}' on {ServerConnections.GetSelectionDisplay(server)}.{passwordNote}\n\n{preview}",
+                        "Back", "Apply") != 1)
+                {
+                    return new OperationExecutionResult { StayOpen = true };
                 }
 
                 return ExecuteDatabaseSaveOperation(_service.SetUserAccessAsync(new CommandOptions
                 {
-                    Command = CommandKind.CreateUser,
+                    Command = fixedUserName is null ? CommandKind.CreateUser : CommandKind.SetUserAccess,
                     ConfigPath = _configPath,
                     EncryptionPassword = GetConfigEncryptionPassword(),
                     ServerIdentifier = ServerConnections.GetIdentifier(server),
+                    ExpectedTargetRevision = ServerConnections.GetTargetRevision(server),
                     ServerName = server.ServerName,
                     AdminUsername = ResolveAdminUsername(server, adminUserField),
                     AdminPassword = ResolveAdminPassword(server, adminPasswordField),
@@ -2333,6 +2368,7 @@ internal sealed class TerminalGuiRunner
             RunGuardedUiAction(title, () =>
             {
                 result = submit();
+                if (result.StayOpen) return;
                 if (result is not null && !result.Succeeded && result.Result is not null)
                 {
                     ShowResult(result.Result);
@@ -3151,7 +3187,14 @@ internal sealed class TerminalGuiRunner
         string message = "Saving changes to the database. Press Ctrl+C to cancel.",
         string? newActiveServer = null,
         bool selectServerAfterSuccess = false)
-        => ExecuteOperation(task, title, message, newActiveServer, selectServerAfterSuccess);
+    {
+        var result = ExecuteOperation(task, title, message, newActiveServer, selectServerAfterSuccess);
+        if (!result.Succeeded && result.Result?.Details.Count > 0)
+        {
+            ReloadAndRefresh();
+        }
+        return result;
+    }
 
     private OperationExecutionResult ExecuteUserLookup(ServerConfig server, Task<OperationResult<IReadOnlyList<DatabaseUserRow>>> task)
     {
@@ -3808,6 +3851,18 @@ internal sealed class TerminalGuiRunner
             ? null
             : GetText(adminPasswordField);
 
+    internal static string FormatDatabaseLabel(string name)
+    {
+        var elements = StringInfo.ParseCombiningCharacters(name);
+        return elements.Length <= 27 ? name : name[..elements[13]] + "…" + name[elements[^13]..];
+    }
+
+    internal static List<DatabaseRoleAssignment> ChangedAssignments(IEnumerable<DatabaseRoleAssignment> rows,
+        Dictionary<string, HashSet<string>> initial)
+        => rows.Where(row => initial.TryGetValue(row.DatabaseName, out var roles)
+            ? !roles.SetEquals(row.Roles)
+            : row.Roles.Count != 0).ToList();
+
     private static Dictionary<string, HashSet<string>> BuildRoleLookup(ServerConfig server, string? userName)
     {
         var lookup = new Dictionary<string, HashSet<string>>(server.DatabaseNameComparer);
@@ -3832,6 +3887,7 @@ internal sealed class TerminalGuiRunner
 
     private sealed class OperationExecutionResult
     {
+        public bool StayOpen { get; init; }
         public bool Succeeded { get; init; }
         public OperationResult? Result { get; init; }
         public OperationResult<IReadOnlyList<DatabaseUserRow>>? UserResult { get; init; }

@@ -5,6 +5,34 @@ namespace SqlManager.Tests;
 public sealed class UiFormattingTests
 {
     [Fact]
+    public void RoleLabelsKeepUnderscoresAndDistinctEndings()
+    {
+        Assert.Equal("data_live", TerminalGuiRunner.FormatDatabaseLabel("data_live"));
+        var stage = TerminalGuiRunner.FormatDatabaseLabel("customer_communications_reporting_stage");
+        var live = TerminalGuiRunner.FormatDatabaseLabel("customer_communications_reporting_live");
+        Assert.Equal(27, stage.Length);
+        Assert.EndsWith("_stage", stage);
+        Assert.EndsWith("_live", live);
+        Assert.NotEqual(stage, live);
+    }
+
+    [Fact]
+    public void OnlyExplicitRoleChangesAreSubmitted()
+    {
+        DatabaseRoleAssignment[] rows = [new("untouched", []), new("orchard", ["db_owner"]), new("meadow", [])];
+        var create = TerminalGuiRunner.ChangedAssignments(rows, new(StringComparer.Ordinal));
+        Assert.Equal("orchard", Assert.Single(create).DatabaseName);
+
+        var edit = TerminalGuiRunner.ChangedAssignments(rows, new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Orchard"] = ["db_owner"],
+            ["meadow"] = ["db_owner"]
+        });
+        Assert.Equal("meadow", Assert.Single(edit).DatabaseName);
+        Assert.Empty(edit[0].Roles);
+    }
+
+    [Fact]
     public void BuildServerChoiceLabel_IncludesActiveMarkerProviderAndAdmin()
     {
         var server = new ServerConfig

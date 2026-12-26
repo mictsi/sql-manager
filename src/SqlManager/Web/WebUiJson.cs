@@ -138,6 +138,20 @@ internal static class WebUiJson
         };
     }
 
+    public static IReadOnlyList<string> GetDatabaseNames(JsonElement body)
+    {
+        if (!TryGetProperty(body, "databaseNames", out var names)) return [];
+
+        static string ReadName(JsonElement item)
+            => item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString())
+                ? item.GetString()!.Trim()
+                : throw new UserInputException("Each database name must be a non-empty string.");
+
+        return names.ValueKind == JsonValueKind.Array
+            ? names.EnumerateArray().Select(ReadName).ToList()
+            : [ReadName(names)];
+    }
+
     public static IReadOnlyList<string> GetStringList(JsonElement body, string name)
     {
         if (!TryGetProperty(body, name, out var property))

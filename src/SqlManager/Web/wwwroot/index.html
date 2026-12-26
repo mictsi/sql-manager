@@ -101,6 +101,7 @@
   td.actions button { font-size: 12px; padding: 4px 9px; }
   .tag { font: 11px var(--mono); background: var(--panel-2); border: 1px solid var(--line);
          border-radius: 4px; padding: 1px 6px; color: var(--accent); }
+  #activityTable summary { cursor: pointer; color: var(--accent); margin: 5px 0; }
   #log { position: fixed; right: 16px; bottom: 16px; width: min(430px, calc(100vw - 32px));
          display: flex; flex-direction: column; gap: 8px; z-index: 50; }
   .toast { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--muted);
@@ -134,6 +135,8 @@
   .accessrow > input { flex: 1; }
   .rolePicker { min-width: 0; display: flex; flex-wrap: wrap; gap: 8px; border: 0; padding: 0; margin: 0; }
   .rolePicker legend { color: var(--muted); font-size: 12px; }
+  #f_databaseNames[hidden] { display: none; }
+  #modalError { white-space: pre-line; }
   .fieldError, #modalError { color: var(--err); font-size: 13px; margin-top: 5px; }
   #modalError:not(:empty) { padding: 0 16px 8px; max-height: 15vh; overflow-y: auto; overflow-wrap: anywhere; }
   [aria-invalid=true] { border-color: var(--err); }
@@ -259,7 +262,7 @@
         <button class="act" data-post="/api/databases/connections" data-render="table">Active sessions</button>
       </div>
       <div class="row">
-        <div class="field"><label for="tablesMax">Max rows</label><input id="tablesMax" type="number" placeholder="default"></div>
+        <div class="field"><label for="tablesMax">Max rows</label><input id="tablesMax" type="number" min="1" step="1" max="2147483647" placeholder="default"></div>
         <button class="act" id="showTablesBtn">List tables</button>
       </div>
       <div id="dbResult"></div>
@@ -287,7 +290,7 @@
       <p class="scope" id="scopeQuery"></p>
       <div class="row">
         <div class="field"><label for="queryHistory">History</label><select id="queryHistory"></select></div>
-        <div class="field"><label for="queryMax">Max rows</label><input id="queryMax" type="number" placeholder="default"></div>
+        <div class="field"><label for="queryMax">Max rows</label><input id="queryMax" type="number" min="1" step="1" max="2147483647" placeholder="default"></div>
         <button class="act" id="runQueryBtn">Run</button>
         <button class="act danger" id="cancelQueryBtn" hidden>Cancel</button>
         <span id="queryStatus" role="status"></span>
@@ -407,7 +410,8 @@
     serverId: "", connectionKey: "", resultGeneration: 0,
     draftKey: "", drafts: new Map(), queryId: null, confirmTarget: false,
     databaseCache: {}, databaseFetched: {}, databaseByServer: {}, health: {},
-    activity: [], queryHistory: [], historyIndex: -1, appliedTheme: ""
+    activity: [], queryHistory: [], historyIndex: -1, historyDraft: null,
+    lastQuery: null, unavailable: new Map(), appliedTheme: ""
   };
 
   function readSession(key, fallback) {
@@ -533,13 +537,27 @@
     setTimeout(function () { box.remove(); }, ok ? 6000 : 12000);
   }
 
+  // Keep only counts from sync. Other operations can include connection strings in their details.
+  function syncSummary(payload) {
+    var counts = payload?.data;
+    var summary = [];
+    if (!counts || !payload.success) { return summary; }
+    if (counts.discoveredDatabases || counts.discoveredUsers) {
+      summary.push({ removed: false, databases: counts.discoveredDatabases, users: counts.discoveredUsers });
+    }
+    if (counts.trashedDatabases || counts.trashedUsers) {
+      summary.push({ removed: true, databases: counts.trashedDatabases, users: counts.trashedUsers });
+    }
+    return summary;
+  }
+
   function logActivity(label, payload, elapsed) {
     state.activity.unshift({
       at: new Date().toLocaleTimeString(),
       label: label,
       ok: !!(payload && payload.success),
       message: (payload && payload.message) || "No response.",
-      details: (payload && payload.details) || [],
+      sync: label === "sync connection" ? syncSummary(payload) : [],
       elapsed: elapsed
     });
     state.activity = state.activity.slice(0, ACTIVITY_LIMIT);
@@ -554,12 +572,27 @@
       return;
     }
     var rows = state.activity.map(function (entry) {
+      var message = el("td", { text: entry.message, style: "white-space: normal" });
+      if (entry.sync.length) {
+        var details = el("details", {}, [el("summary", { text: "Sync details" })]);
+        entry.sync.forEach(function (item) {
+          details.appendChild(el("div", { text: (item.removed ? "Moved to trash" : "Newly tracked")
+            + " · Databases " + item.databases + " · Users " + item.users }));
+          if (item.removed) {
+            details.appendChild(el("button", { class: "act ghost", text: "View trash", onclick: function () {
+              showTab("config");
+              $("trashTable").scrollIntoView({ block: "center" });
+            } }));
+          }
+        });
+        message.appendChild(details);
+      }
       return el("tr", {}, [
         el("td", { text: entry.at }),
         el("td", {}, [el("span", { class: "pill " + (entry.ok ? "on" : "bad"), text: entry.ok ? "ok" : "failed" })]),
         el("td", {}, [el("span", { class: "tag", text: entry.label })]),
         el("td", { text: entry.elapsed + " ms" }),
-        el("td", { text: entry.message, style: "white-space: normal" })
+        message
       ]);
     });
     host.appendChild(el("div", { class: "tablewrap" }, [el("table", {}, [
@@ -611,7 +644,10 @@
     var elapsed = Date.now() - started;
     payload.elapsedMs = elapsed;
     logActivity(label, payload, elapsed);
-    if (!options.quiet && (payload.success || !options.form)) { toast(payload, payload.success, elapsed); }
+    var inlineResult = payload.success && ["/api/query", "/api/users", "/api/databases", "/api/databases/tables",
+      "/api/databases/sizes", "/api/databases/connections"].includes(path)
+      && matchMedia("(max-height: 520px), (max-width: 520px)").matches;
+    if (!inlineResult && !options.quiet && (payload.success || !options.form)) { toast(payload, payload.success, elapsed); }
     return payload;
   }
 
@@ -640,6 +676,7 @@
 
   function clearResults() {
     state.resultGeneration++;
+    delete $("dbResult").dataset.list;
     ["dbResult", "userResult", "queryResult"].forEach(function (id) { $(id).textContent = ""; });
   }
 
@@ -718,9 +755,22 @@
 
   function databaseNote(server, database) {
     if (!database) { return " (server default)"; }
+    if (selectionUnavailable()) { return " (unavailable — choose another database)"; }
     var live = state.databaseCache[serverKey(server)];
     if (live && live.some(function (name) { return sameDatabase(server, name, database); })) { return ""; }
     return " (unverified)";
+  }
+
+  function selectionUnavailable() {
+    var missing = state.unavailable.get(state.connectionKey);
+    return missing && sameDatabase(selectedServer(), missing, currentDatabase());
+  }
+
+  function availableSelection() {
+    if (!selectionUnavailable()) { return true; }
+    toast({ message: "The selected database is no longer available. Choose another database." }, false);
+    $("ctxDatabase").focus();
+    return false;
   }
 
   function forgetDatabases(key) {
@@ -787,9 +837,13 @@
   }
 
   function renderScopes() {
+    if (selectionUnavailable()) { $("ctxDatabase").setAttribute("aria-invalid", "true"); }
+    else { $("ctxDatabase").removeAttribute("aria-invalid"); }
     scopeLine("scopeDatabases", false);
     scopeLine("scopeUsers", false);
-    scopeLine("scopeQuery", true);
+    // Pin the displayed target until the request finishes, including while queued.
+    if (!state.queryId) { scopeLine("scopeQuery", true); }
+    showLastQuery();
   }
 
   function renderContext() {
@@ -799,11 +853,13 @@
     var changed = key !== state.connectionKey;
     if (changed) {
       if (state.draftKey) {
-        state.drafts.set(state.draftKey, { text: $("queryText").value, key: state.connectionKey, confirm: state.confirmTarget });
+        state.drafts.set(state.draftKey, Object.assign(state.historyDraft || editorDraft(),
+          { key: state.connectionKey, confirm: state.confirmTarget }));
       }
       state.draftKey = server ? (server.entryId || key) : "";
       var draft = state.drafts.get(state.draftKey);
-      $("queryText").value = draft ? draft.text : "";
+      restoreDraft(draft);
+      state.historyDraft = null;
       state.confirmTarget = !!(draft && draft.text && (draft.key !== key || draft.confirm));
       state.historyIndex = -1;
       state.connectionKey = key;
@@ -847,21 +903,43 @@
     renderScopes();
   }
 
-  async function loadDatabases(quiet) {
+  function updateDatabaseList(key, payload, previous, showList) {
+    var names = payload.data.databases || [];
+    state.databaseCache[key] = names;
+    if (key !== state.connectionKey) { return; }
+
+    var server = selectedServer();
+    var database = currentDatabase();
+    var matches = function (name) { return sameDatabase(server, name, database); };
+    var hadList = $("dbResult").dataset.list;
+    if (database && previous.some(matches) && !names.some(matches)) {
+      // Keep the missing target visible. Clearing it could redirect the next query to the default.
+      state.unavailable.set(key, database);
+      state.lastQuery = null;
+      clearResults();
+    }
+    var missing = state.unavailable.get(key);
+    if (missing && names.some(function (name) { return sameDatabase(server, name, missing); })) {
+      state.unavailable.delete(key);
+    }
+    renderContext();
+    if (showList || hadList) { renderDatabaseList(payload); }
+  }
+
+  async function loadDatabases(quiet, showList) {
     var key = state.connectionKey;
     if (!key) {
       if (!quiet) { toast({ message: "Select a connection first." }, false); }
       return;
     }
 
+    var previous = knownDatabases(selectedServer());
     var request = {};
     state.databaseFetched[key] = request;
     var payload = await api("/api/databases", scoped({}), { quiet: quiet, label: "list databases" });
     if (state.databaseFetched[key] !== request) { return; }
     if (payload && payload.success && payload.data) {
-      state.databaseCache[key] = payload.data.databases || [];
-      renderContext();
-      if (key === state.connectionKey) { return payload; }
+      updateDatabaseList(key, payload, previous, showList);
     }
   }
 
@@ -870,13 +948,15 @@
     if (key !== state.connectionKey) { return; }
     var server = selectedServer();
     var entryId = server.entryId;
-    if (removedName && sameDatabase(server, currentDatabase(), removedName)) { chooseDatabase(""); }
+    if (removedName && sameDatabase(server, currentDatabase(), removedName)) {
+      state.lastQuery = null;
+      chooseDatabase("");
+    }
     clearResults();
     renderContext();
     await refresh();
     if (!selectedServer() || selectedServer().entryId !== entryId) { return; }
-    var list = await loadDatabases(false);
-    if (list) { renderDatabaseList(list); }
+    await loadDatabases(false, true);
   }
 
   /* ---------- connection health ------------------------------------------ */
@@ -947,6 +1027,21 @@
     return Array.isArray(value) ? JSON.stringify(value) : String(value);
   }
 
+  // Keep the significand as text. Converting precise SQL decimals to Number can
+  // collapse two distinct values before sorting or exporting the visible rows.
+  function decimalParts(value) {
+    var match = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(value);
+    if (!match || (!match[2] && !match[3])) { return null; }
+    var raw = match[2] + (match[3] || "");
+    var first = raw.search(/[1-9]/);
+    if (first < 0) { return { sign: 0, power: 0n, digits: "" }; }
+    return {
+      sign: match[1] === "-" ? -1 : 1,
+      power: BigInt(match[2].length - first) + BigInt(match[4] || "0"),
+      digits: raw.slice(first).replace(/0+$/, "")
+    };
+  }
+
   function compareCells(a, b) {
     if (a === null || b === null) { return a === b ? 0 : a === null ? -1 : 1; }
     var left = cellText(a), right = cellText(b);
@@ -954,8 +1049,12 @@
       var x = BigInt(left), y = BigInt(right);
       return x < y ? -1 : x > y ? 1 : 0;
     }
-    if (left !== "" && right !== "" && Number.isFinite(Number(left)) && Number.isFinite(Number(right))) {
-      return Number(left) - Number(right);
+    var first = decimalParts(left), second = decimalParts(right);
+    if (first && second) {
+      if (first.sign !== second.sign) { return first.sign - second.sign; }
+      if (first.power !== second.power) { return first.sign * (first.power < second.power ? -1 : 1); }
+      if (first.digits === second.digits) { return 0; }
+      return first.sign * (first.digits < second.digits ? -1 : 1);
     }
     return left.localeCompare(right);
   }
@@ -1097,6 +1196,7 @@
   function renderQueryResult(hostId, payload, name, note) {
     if (!payload || !payload.success || !payload.data) { return; }
     var host = $(hostId);
+    delete host.dataset.list;
     host.textContent = "";
     var results = [payload.data].concat(payload.data.additionalResults || []);
     results.forEach(function (result, index) {
@@ -1187,7 +1287,7 @@
         return;
       }
       var grant = title !== "Remove role" ? roles : [];
-      var revoke = title === "Remove role" ? roles : title === "Add role" ? []
+      var revoke = title === "Remove role" ? roles : title === "Add role" || title === "Create user" ? []
         : roleChoices().filter(function (role) { return !roles.includes(role); });
       if (grant.length) { lines.push(database + " — grant " + grant.join(", ")); }
       if (revoke.length) { lines.push(database + " — revoke " + revoke.join(", ") + " if assigned"); }
@@ -1249,6 +1349,31 @@
     return host;
   }
 
+  // Keep each database name in its own control. Commas belong to the name.
+  function removalField(names) {
+    var host = el("div", { class: "field wide", id: "f_databaseNames" }, [
+      el("label", { text: "Databases to remove access from" })
+    ]);
+    var rows = el("div", {});
+    function add(name) {
+      var input = el("input", { list: "dbNames", "aria-label": "Database", value: name, autocomplete: "off" });
+      var row = el("div", { class: "accessrow" }, [input,
+        el("button", { class: "act ghost", "aria-label": "Remove row", text: "−", onclick: function () {
+          clearFieldError(input);
+          row.remove();
+        } })]);
+      rows.appendChild(row);
+      return input;
+    }
+    (names || [currentDatabase()]).forEach(add);
+    host.appendChild(rows);
+    host.appendChild(el("button", { class: "act ghost", text: "Add database", onclick: function () { add("").focus(); } }));
+    host.collect = function () {
+      return Array.from(rows.querySelectorAll("input"), function (node) { return node.value.trim(); });
+    };
+    return host;
+  }
+
   // The role matrix mirrors `set-user-access`: an empty role list revokes that database.
   function accessField(seed) {
     var host = el("div", { class: "field wide" }, [el("label", { text: "Access (empty roles revoke that database)" })]);
@@ -1281,21 +1406,22 @@
     return host;
   }
 
-  function collect(specs, container) {
+  function collect(specs, container, rebuilding) {
     var body = {};
     specs.forEach(function (spec) {
       if (spec.type === "access") { body.access = container.accessHost.collect(); return; }
       var node = container.querySelector("#f_" + spec.name);
       if (!node) { return; }
       if (spec.type === "roles") { body.roles = node.collect(); return; }
-      if (spec.type === "check") { body[spec.name] = node.checked; return; }
-      var value = spec.type === "password" ? node.value : node.value.trim();
-      if (!value) { return; }
-      if (spec.type === "number") { body[spec.name] = Number(value); return; }
-      if (spec.type === "list") {
-        body[spec.name] = value.split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+      if (spec.type === "databases") {
+        if (body.removalScope === "Database") { body.databaseNames = node.collect(); }
         return;
       }
+      if (spec.type === "check") { body[spec.name] = node.checked; return; }
+      var value = spec.type === "password" ? node.value : node.value.trim();
+      if (rebuilding) { body[spec.name] = value; return; }
+      if (!value) { return; }
+      if (spec.type === "number") { body[spec.name] = Number(value); return; }
       body[spec.name] = value;
     });
     return body;
@@ -1339,20 +1465,17 @@
     if ($("f_databaseName") && !body.databaseName && title !== "Update password") {
       return invalid($("f_databaseName"), "Enter a database name.");
     }
-    if (body.removalScope === "Database" && !body.databaseNames?.length) {
-      return invalid($("f_databaseNames"), "Enter at least one database name.");
-    }
     if (body.roles && !body.roles.length) {
       return invalid($("f_roles").querySelector("input"), "Select at least one role.");
     }
-    if (body.access) {
+    if (body.access || body.removalScope === "Database") {
       if (!host.querySelector(".accessrow")) { return invalid(null, "Add at least one database."); }
       var seen = [];
       for (var db of host.querySelectorAll(".accessrow > input")) {
         var name = db.value.trim();
         if (!name) { return invalid(db, "Enter a database or remove the empty row."); }
         if (seen.some(function (other) { return sameDatabase(selectedServer(), name, other); })) {
-          return invalid(db, "Select all roles for this database on one row.");
+          return invalid(db, "Use only one row for each database.");
         }
         seen.push(name);
       }
@@ -1395,6 +1518,16 @@
           var access = accessField(spec.value);
           host.accessHost = access;
           wrap.appendChild(access);
+        } else if (spec.type === "databases") {
+          var databases = removalField(spec.value);
+          var scope = wrap.querySelector("#f_removalScope");
+          scope.onchange = function () {
+            databases.hidden = scope.value !== "Database";
+            var invalid = databases.querySelector("[aria-invalid=true]");
+            if (invalid) { clearFieldError(invalid); }
+          };
+          scope.onchange();
+          wrap.appendChild(databases);
         } else {
           wrap.appendChild(field(spec));
         }
@@ -1410,7 +1543,7 @@
       var trigger = host.querySelector("#f_" + rebuild.field);
       if (trigger) {
         trigger.addEventListener("change", function () {
-          current = rebuild.build(collect(current, host));
+          current = rebuild.build(collect(current, host, true));
           draw();
         });
       }
@@ -1425,7 +1558,7 @@
           && !confirm(rolePreview(title, body) + "\n\nApply these changes?")) { return; }
       var result = await runButton($("modalSubmit"), function () { return onSubmit(body); });
       if (result && !result.success) {
-        $("modalError").textContent = [result.message].concat(result.details || []).join(" ");
+        $("modalError").textContent = [result.message].concat(result.details || []).join("\n");
         $("modalError").focus();
       }
       if (result && result.success) { modal.close(); if (!result.refreshed) { await refresh(); } }
@@ -1574,9 +1707,15 @@
           } }),
           el("button", { class: "act ghost", text: "Sync", onclick: function (e) {
             runButton(e.target, async function () {
+              var key = serverKey(server);
+              var previous = knownDatabases(server);
               var payload = await api("/api/servers/sync", scoped({ serverIdentifier: server.serverIdentifier }), { label: "sync connection" });
-              if (payload && payload.success) { forgetDatabases(serverKey(server)); }
+              if (payload.success) { forgetDatabases(key); }
               await refresh();
+              if (payload.success && state.connectionKey === key) {
+                var names = selectedServer().databases.map(function (item) { return item.databaseName; });
+                updateDatabaseList(key, { data: { databases: names }, elapsedMs: payload.elapsedMs }, previous);
+              }
             });
           } }),
           el("button", { class: "act ghost", text: "History", onclick: function () {
@@ -1668,7 +1807,7 @@
           { name: "databaseName", label: "Database", type: "database" },
           { name: "userName", label: "User name" },
           { name: "roles", type: "roles" },
-          { name: "newUserPassword", label: "User password (blank generates one)", type: "password" }
+          { name: "newUserPassword", label: "Password (blank keeps existing or generates for new)", type: "password" }
         ] },
       { title: "Set access", endpoint: "/api/users/access", submit: "Apply", scoped: true,
         specs: [
@@ -1704,7 +1843,11 @@
       { title: "Remove user", endpoint: "/api/users/remove", submit: "Remove", scoped: true, danger: true,
         confirm: function (body) {
           if (body.removalScope === "Database") {
-            return "Remove access for " + body.userName + " in " + body.databaseNames.join(", ") + "? The login will be kept.";
+            var count = body.databaseNames.length;
+            return "Remove access for " + body.userName + " on " + serverLabel(selectedServer()) + " from "
+              + count + (count === 1 ? " database?" : " databases?") + "\n\n"
+              + body.databaseNames.map(function (name) { return "• " + JSON.stringify(name); }).join("\n")
+              + "\n\nThe login will be kept.";
           }
           return "This removes '" + (body.userName || "the user")
             + "' from every database on this connection and drops the server login.\n\n"
@@ -1719,8 +1862,7 @@
             ],
             hint: "Server drops the login itself, so it reaches every database on this connection "
               + "whatever is listed below. The API also accepts Both, which does the same thing as Server." },
-          { name: "databaseNames", label: "Databases (comma separated)", type: "list",
-            hint: "Used only when the scope is Database." }
+          { name: "databaseNames", type: "databases" }
         ] }
     ],
     configForms: [
@@ -1771,11 +1913,12 @@
         await databaseChanged(connectionKey, action.endpoint === "/api/databases/remove" ? body.databaseName : null);
         payload.refreshed = true;
       }
-      if (payload && payload.success && action.endpoint.startsWith("/api/users/") &&
+      if (payload && (payload.success || payload.details?.length) && action.endpoint.startsWith("/api/users/") &&
           action.endpoint !== "/api/users/test-login" && state.connectionKey === connectionKey) {
         var hadUserList = $("userResult").hasChildNodes();
         clearResults();
-        if (hadUserList && currentDatabase()) { await showUsers(); }
+        if (!payload.success) { await refresh(); }
+        if (hadUserList && currentDatabase() && connectionKey === state.connectionKey) { await showUsers(); }
       }
       return payload;
     }, action.submit, action.rebuild ? { field: "provider", build: action.rebuild } : null);
@@ -1813,6 +1956,7 @@
   // Both of these need a database, and neither can guess one, so say so rather than
   // sending a request the server will only reject.
   function requireDatabase() {
+    if (!availableSelection()) { return null; }
     var database = currentDatabase();
     if (!database) {
       toast({ message: "Choose a database in the bar at the top first." }, false);
@@ -1823,6 +1967,7 @@
   }
 
   function renderDatabaseList(payload) {
+    $("dbResult").dataset.list = "true";
     renderGrid("dbResult", {
       columns: ["Database"],
       rows: (payload.data.databases || []).map(function (name) { return [name]; }),
@@ -1863,14 +2008,32 @@
     });
   }
 
+  function rowLimit(input) {
+    if (!input.validity.valid) {
+      input.setAttribute("aria-invalid", "true");
+      input.setCustomValidity("Enter a positive whole number up to 2147483647 or leave blank.");
+      input.reportValidity();
+      return undefined;
+    }
+    return input.value ? input.valueAsNumber : null;
+  }
+
+  [$("queryMax"), $("tablesMax")].forEach(function (input) {
+    input.addEventListener("input", function () {
+      input.setCustomValidity("");
+      input.removeAttribute("aria-invalid");
+    });
+  });
+
   async function showTables() {
     var database = requireDatabase();
     if (!database) { return; }
+    var maxRows = rowLimit($("tablesMax"));
+    if (maxRows === undefined) { return; }
     var payload = await fetchResult("/api/databases/tables", {
-      databaseName: database,
-      maxRows: Number($("tablesMax").value) || null
+      databaseName: database, maxRows: maxRows
     }, { label: "list tables" });
-    renderQueryResult("dbResult", payload, "tables");
+    renderQueryResult("dbResult", payload, "tables", "limit " + (maxRows || $("tablesMax").placeholder));
   }
 
   async function showUsers() {
@@ -1902,7 +2065,7 @@
             });
           } }),
           el("button", { class: "act danger", text: "Remove", onclick: function () {
-            openAction("Remove user", { userName: userName, databaseNames: database, removalScope: "Database" });
+            openAction("Remove user", { userName: userName, databaseNames: [database], removalScope: "Database" });
           } })
         ];
       }
@@ -1928,12 +2091,28 @@
     return masked.includes("'") ? statement : masked;
   }
 
+  // Classify only ordinary leading comments. Keep dialect-specific directives,
+  // nested blocks and ambiguous prefixes intact for the conservative guard.
+  function skipLeadingComments(statement) {
+    var sql = statement.trimStart();
+    while (sql) {
+      if (/^--[ \t\r\n]/.test(sql)) {
+        sql = sql.replace(/^--[^\r\n]*/, "").trimStart();
+      } else if (/^\/\*(?![!+]|[mM]!)/.test(sql)) {
+        var end = sql.indexOf("*/", 2);
+        if (end < 0 || sql.slice(2, end).includes("/*")) { break; }
+        sql = sql.slice(end + 2).trimStart();
+      } else { break; }
+    }
+    return sql;
+  }
+
   function allowedToRun(statement) {
-    var sql = guardText(statement);
+    var sql = guardText(skipLeadingComments(statement));
     var writes = WRITE_PATTERN.test(sql);
     if ($("readOnlyToggle").checked && (writes || !READ_PATTERN.test(sql))) {
       toast({ message: "Read-only mode is on, so only SELECT-shaped statements run.",
-              details: ["Clear the read-only box to run this."] }, false);
+              details: ["Select just the read statement and review any comments or additional statements."] }, false);
       return false;
     }
     if (!writes || !$("guardToggle").checked) { return true; }
@@ -1950,6 +2129,7 @@
     state.queryHistory = [statement].concat(state.queryHistory.filter(function (item) { return item !== statement; }))
       .slice(0, HISTORY_LIMIT);
     state.historyIndex = -1;
+    state.historyDraft = null;
     writeSession("smQueries", state.queryHistory);
     renderQueryHistory();
   }
@@ -1978,10 +2158,28 @@
     if (status !== "running") { setTimeout(function () { watchQuery(id); }, 300); }
   }
 
+  function showLastQuery() {
+    var last = state.lastQuery;
+    var server = selectedServer();
+    var host = $("queryResult");
+    if (!last || !server || host.hasChildNodes()) { return; }
+    if (state.connectionKey !== last.key || !sameDatabase(server, currentDatabase() || defaultDatabase(server), last.database)) {
+      host.textContent = "Query " + (last.payload.success ? "completed" : "failed") + " on " + last.target
+        + ". Return to that target to see the result.";
+    } else if (last.payload.success) {
+      renderQueryResult("queryResult", last.payload, "query", last.note);
+    } else {
+      host.textContent = last.payload.message || "Query failed.";
+    }
+  }
+
   async function runQuery() {
     var server = selectedServer();
     if (!server) { toast({ message: "Select a connection first." }, false); return; }
     var database = currentDatabase() || defaultDatabase(server);
+    if (!availableSelection()) { return; }
+    var maxRows = rowLimit($("queryMax"));
+    if (maxRows === undefined) { return; }
     var statement = statementText();
     if (!statement.text.trim()) {
       toast({ message: "Type a statement first." }, false);
@@ -1992,7 +2190,11 @@
     if (!allowedToRun(statement.text)) { return; }
     state.confirmTarget = false;
 
+    state.lastQuery = null;
     $("queryResult").textContent = "";
+    var execution = { key: state.connectionKey, database: database,
+      target: serverLabel(server) + " · " + database,
+      note: (statement.selectionOnly ? "selection only · " : "") + "limit " + (maxRows || $("queryMax").placeholder) };
     rememberQuery(statement.text.trim());
     var id = crypto.randomUUID();
     state.queryId = id;
@@ -2001,31 +2203,51 @@
     $("cancelQueryBtn").hidden = false;
     setTimeout(function () { watchQuery(id); }, 75);
     try {
-      var payload = await fetchResult("/api/query", {
-        databaseName: database,
-        query: statement.text,
-        maxRows: Number($("queryMax").value) || null
-      }, { label: "query", queryId: id });
-      if (payload && payload.success) {
-        renderQueryResult("queryResult", payload, "query", statement.selectionOnly ? "selection only" : null);
-      } else if (payload && payload.data && payload.data.targetChanged) {
+      var payload = await api("/api/query", scoped({
+        databaseName: database, query: statement.text, maxRows: maxRows
+      }), { label: "query", queryId: id });
+      if (payload.data && payload.data.targetChanged) {
         await refresh();
         state.confirmTarget = true;
         $("queryResult").textContent = "Connection changed. No SQL ran. Review the refreshed target before running again.";
-      } else if (payload) {
-        $("queryResult").textContent = payload.message || "Query failed.";
+      } else {
+        execution.payload = payload;
+        state.lastQuery = execution;
       }
     } finally {
       state.queryId = null;
+      renderScopes();
       $("queryStatus").textContent = "";
       $("cancelQueryBtn").hidden = true;
     }
   }
 
+  function editorDraft() {
+    var editor = $("queryText");
+    return { text: editor.value, start: editor.selectionStart, end: editor.selectionEnd, direction: editor.selectionDirection };
+  }
+
+  function restoreDraft(draft) {
+    var editor = $("queryText");
+    editor.value = draft ? draft.text : "";
+    if (draft) { editor.setSelectionRange(draft.start, draft.end, draft.direction); }
+  }
+
+  function recall(index) {
+    if (state.historyIndex < 0 && index < 0) { return; }
+    if (state.historyIndex < 0) { state.historyDraft = editorDraft(); }
+    state.historyIndex = index;
+    if (index < 0) {
+      restoreDraft(state.historyDraft);
+      state.historyDraft = null;
+    } else {
+      $("queryText").value = state.queryHistory[index];
+    }
+  }
+
   function walkHistory(direction) {
     if (!state.queryHistory.length) { return; }
-    state.historyIndex = Math.min(state.queryHistory.length - 1, Math.max(-1, state.historyIndex + direction));
-    $("queryText").value = state.historyIndex < 0 ? "" : state.queryHistory[state.historyIndex];
+    recall(Math.min(state.queryHistory.length - 1, Math.max(-1, state.historyIndex + direction)));
   }
 
   /* ---------- wiring ------------------------------------------------------ */
@@ -2037,14 +2259,8 @@
   document.querySelectorAll("[data-post]").forEach(function (button) {
     button.addEventListener("click", function () {
       runButton(button, async function () {
+        if (button.dataset.render === "databases") { return loadDatabases(false, true); }
         var payload = await fetchResult(button.dataset.post, {}, { label: button.textContent.toLowerCase() });
-        if (!payload || !payload.success || !payload.data) { return; }
-        if (button.dataset.render === "databases") {
-          state.databaseCache[state.connectionKey] = payload.data.databases || [];
-          renderContext();
-          renderDatabaseList(payload);
-          return;
-        }
         renderQueryResult("dbResult", payload, "result");
       });
     });
@@ -2060,9 +2276,13 @@
   $("queryHistory").addEventListener("change", function () {
     var index = $("queryHistory").value;
     if (index === "") { return; }
-    $("queryText").value = state.queryHistory[Number(index)];
+    recall(Number(index));
     $("queryHistory").value = "";
     $("queryText").focus();
+  });
+  $("queryText").addEventListener("input", function () {
+    state.historyIndex = -1;
+    state.historyDraft = null;
   });
   $("queryText").addEventListener("keydown", function (e) {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runButton($("runQueryBtn"), runQuery); return; }
@@ -2156,7 +2376,6 @@
   $("ctxDatabase").addEventListener("change", rememberDatabase);
   $("reloadDatabasesBtn").addEventListener("click", function (e) {
     runButton(e.target, function () {
-      forgetDatabases(state.connectionKey);
       return loadDatabases(false);
     });
   });
@@ -2174,6 +2393,9 @@
     var payload = await api("/api/state", {}, { quiet: true, label: "state" });
     if (!payload.data) { toast(payload, false); return; }
 
+    if (payload.data.defaultMaxRows) {
+      $("queryMax").placeholder = $("tablesMax").placeholder = String(payload.data.defaultMaxRows);
+    }
     state.themes = payload.data.themes || [];
     state.palettes = {};
     (payload.data.palettes || []).forEach(function (palette) { state.palettes[palette.name] = palette; });

@@ -147,7 +147,8 @@ internal sealed class WebUiEndpoints
                 return Ok(await _service.SelectServerAsync(BuildOptions(CommandKind.SelectServer, body), cancellationToken));
 
             case "/api/servers/sync":
-                return Ok(await _service.SyncServerAsync(BuildOptions(CommandKind.SyncServer, body), cancellationToken));
+                return Value(await _service.SyncServerWithSummaryAsync(BuildOptions(CommandKind.SyncServer, body), cancellationToken),
+                    counts => counts);
 
             case "/api/servers/test":
                 return Ok(await _service.TestServerConnectionAsync(BuildOptions(CommandKind.TestConnection, body), cancellationToken));
@@ -279,6 +280,7 @@ internal sealed class WebUiEndpoints
         var config = summary.Value;
         return Ok(summary, new
         {
+            defaultMaxRows = QueryResultReader.DefaultMaxRows,
             config = ResultPayloads.BuildConfigPayload(config, _configPath, includeTargetRevision: true),
             trash = config.Trash.Select(ResultPayloads.BuildTrashPayload).ToList(),
             locked = false,
@@ -419,13 +421,13 @@ internal sealed class WebUiEndpoints
             ConnectionTimeoutSeconds = WebUiJson.GetRequiredIntOrNull(body, "connectionTimeoutSeconds"),
             CommandTimeoutSeconds = WebUiJson.GetRequiredIntOrNull(body, "commandTimeoutSeconds"),
             DatabaseName = WebUiJson.GetString(body, "databaseName"),
-            DatabaseNames = WebUiJson.GetStringList(body, "databaseNames"),
+            DatabaseNames = WebUiJson.GetDatabaseNames(body),
             UserName = WebUiJson.GetString(body, "userName"),
             Roles = WebUiJson.GetStringList(body, "roles"),
             DatabaseRoleAssignments = WebUiJson.GetRoleAssignments(body, "access"),
             NewUserPassword = WebUiJson.GetString(body, "newUserPassword"),
             EncryptionPassword = Password(),
-            MaxRows = WebUiJson.GetInt(body, "maxRows"),
+            MaxRows = WebUiJson.GetRequiredIntOrNull(body, "maxRows"),
             TrashId = WebUiJson.GetString(body, "trashId"),
             ThemeName = WebUiJson.GetString(body, "themeName"),
             RemovalScope = WebUiJson.GetRemovalScope(body),

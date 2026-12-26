@@ -220,6 +220,7 @@ public sealed class SqlManagerServiceOperationTests
     public async Task CreateUserAsync_CreatesTheLoginAndStoresTheUserWithItsRoles()
     {
         await using var fixture = await ConfigFixture.CreateAsync();
+        fixture.Gateway.ScalarResults.Enqueue(1); // Database exists.
         fixture.Gateway.ScalarResults.Enqueue(0);
 
         var result = await fixture.Service.CreateUserAsync(
@@ -266,6 +267,7 @@ public sealed class SqlManagerServiceOperationTests
     public async Task SetUserAccessAsync_RemovesTheUserFromADatabaseWhenNoRolesAreSelected()
     {
         await using var fixture = await ConfigFixture.CreateAsync();
+        fixture.Gateway.ScalarResults.Enqueue(1); // Database exists.
         fixture.Gateway.ScalarResults.Enqueue(1);
 
         var result = await fixture.Service.SetUserAccessAsync(
@@ -287,6 +289,7 @@ public sealed class SqlManagerServiceOperationTests
     public async Task SetUserAccessAsync_SyncsRoleMembershipForTheRequestedDatabase()
     {
         await using var fixture = await ConfigFixture.CreateAsync();
+        fixture.Gateway.ScalarResults.Enqueue(1); // Database exists.
         fixture.Gateway.ScalarResults.Enqueue(1);
 
         var result = await fixture.Service.SetUserAccessAsync(
@@ -524,6 +527,7 @@ public sealed class SqlManagerServiceOperationTests
         await using var fixture = await ConfigFixture.CreateAsync();
         using var secret = new ProtectedSessionSecret();
         var endpoints = new WebUiEndpoints(fixture.Service, fixture.ConfigPath, secret);
+        fixture.Gateway.ScalarResults.Enqueue(1); // LabDB exists.
         var (_, result, _) = await endpoints.DispatchAsync("/api/users/remove", "POST", body, TestContext.Current.CancellationToken);
 
         Assert.Equal(valid, result.Succeeded);
@@ -976,6 +980,7 @@ public sealed class SqlManagerServiceOperationTests
     {
         await using var fixture = await ConfigFixture.CreateAsync();
         var token = TestContext.Current.CancellationToken;
+        fixture.Gateway.ScalarResults.Enqueue(1); // Database exists.
         fixture.Gateway.ScalarResults.Enqueue(1);
         var options = fixture.Options(createUser ? CommandKind.CreateUser : CommandKind.SetUserAccess, o =>
         {
@@ -992,6 +997,233 @@ public sealed class SqlManagerServiceOperationTests
         var databases = Assert.Single((await fixture.LoadAsync()).Servers).Databases;
         Assert.Equal(2, databases.Count);
         Assert.All(databases, database => Assert.Equal("new-password", Assert.Single(database.Users).Password));
+    }
+
+    [Fact]
+    public async Task EditingAnInactiveConnectionPreservesSelectionAndRejectsAReusedIdentifier()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        var added = await fixture.Service.AddServerAsync(fixture.Options(CommandKind.AddServer, o =>
+        {
+            o.ServerName = "second";
+            o.AdminUsername = "sa";
+        }), token);
+        Assert.True(added.Succeeded, added.Message);
+
+        Task<OperationResult> EditAsync(string revision)
+            => fixture.Service.UpdateServerAsync(fixture.ConfigPath, "2", "Second", "updated", SqlProviders.SqlServer,
+                null, "master", "sa", null, null, null, null, null, null, null, null, null, null, token,
+                expectedTargetRevision: revision);
+
+        var edit = await EditAsync(ServerConnections.GetTargetRevision((await fixture.LoadAsync()).Servers[1]));
+        Assert.True(edit.Succeeded, edit.Message);
+        var config = await fixture.LoadAsync();
+        Assert.Equal("1", config.SelectedServerName);
+        var revision = ServerConnections.GetTargetRevision(config.Servers[1]);
+        config.Servers[1].EntryId = Guid.NewGuid().ToString("N");
+        config.Servers[1].ServerName = "replacement";
+        await new ConfigStore().SaveAsync(fixture.ConfigPath, config, token);
+
+        var stale = await EditAsync(revision);
+        Assert.False(stale.Succeeded);
+        Assert.Equal(ServerConnections.TargetChangedMessage, stale.Message);
+        var saved = await fixture.LoadAsync();
+        Assert.Equal("1", saved.SelectedServerName);
+        Assert.Equal("replacement", saved.Servers[1].ServerName);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CreatingAccessKeepsExistingRolesInTheSameDatabase(bool singleDatabase)
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        fixture.Gateway.ScalarResults.Enqueue(1);
+        fixture.Gateway.ScalarResults.Enqueue(1);
+        var options = fixture.Options(CommandKind.CreateUser, o =>
+        {
+            o.UserName = "lab_reader";
+            o.DatabaseName = "LabDB";
+            o.Roles = ["db_datawriter"];
+            o.DatabaseRoleAssignments = [new("LabDB", o.Roles)];
+        });
+        var token = TestContext.Current.CancellationToken;
+        var result = singleDatabase
+            ? await fixture.Service.CreateUserAsync(options, token)
+            : await fixture.Service.SetUserAccessAsync(options, token);
+
+        Assert.True(result.Succeeded, result.Message);
+        var query = Assert.Single(fixture.Gateway.NonQueries).Query;
+        Assert.DoesNotContain("DROP MEMBER", query);
+        Assert.Contains("ALTER ROLE [db_datawriter] ADD MEMBER", query);
+        Assert.Equal(["db_datareader", "db_datawriter"], (await fixture.LoadAsync()).Servers[0].Databases[0].Users[0].Roles);
+    }
+
+    [Theory]
+    [InlineData("create-user")]
+    [InlineData("set-user-access")]
+    [InlineData("remove-user")]
+    [InlineData("add-role")]
+    public async Task MissingDatabaseStopsAllChangesBeforeTheFirstWrite(string command)
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        var before = await File.ReadAllBytesAsync(fixture.ConfigPath, token);
+        if (command is "set-user-access" or "remove-user") fixture.Gateway.ScalarResults.Enqueue(1);
+        fixture.Gateway.ScalarResults.Enqueue(0);
+        var options = CommandLineParser.Parse([command], fixture.ConfigPath).Value!.Options;
+        options.UserName = "lab_reader";
+        options.NewUserPassword = "unused-password";
+        options.DatabaseName = "missing";
+        options.Roles = ["db_owner"];
+        options.DatabaseNames = ["LabDB", "missing"];
+        options.DatabaseRoleAssignments = [new("LabDB", ["db_owner"]), new("missing", ["db_owner"])];
+        var result = command switch
+        {
+            "create-user" => await fixture.Service.CreateUserAsync(options, token),
+            "set-user-access" => await fixture.Service.SetUserAccessAsync(options, token),
+            "add-role" => await fixture.Service.AddRoleAsync(options, token),
+            _ => await fixture.Service.RemoveUserAsync(options, token)
+        };
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("missing", result.Message);
+        Assert.Empty(fixture.Gateway.NonQueries);
+        Assert.Equal(before, await File.ReadAllBytesAsync(fixture.ConfigPath, token));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RejectsDuplicateAssignmentsUsingTheDatabaseComparer(bool reverse)
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        DatabaseRoleAssignment[] changes = [new("LabDB", ["db_owner"]), new("labdb", [])];
+        var options = fixture.Options(CommandKind.SetUserAccess, o =>
+        {
+            o.UserName = "lab_reader";
+            o.DatabaseRoleAssignments = reverse ? changes.Reverse().ToList() : changes;
+        });
+        var result = await fixture.Service.SetUserAccessAsync(options, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("one assignment", result.Message);
+        Assert.Empty(fixture.Gateway.ScalarQueries);
+        Assert.Empty(fixture.Gateway.NonQueries);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailureAfterValidationRecordsCompletedTargetsAndReportsTheRest(bool remove)
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        for (var index = 0; index < 4; index++) fixture.Gateway.ScalarResults.Enqueue(1);
+        fixture.Gateway.FailNonQueryNumber = 2;
+        var options = fixture.Options(remove ? CommandKind.RemoveUser : CommandKind.SetUserAccess, o =>
+        {
+            o.UserName = "lab_reader";
+            o.DatabaseNames = ["LabDB", "second", "third"];
+            o.DatabaseRoleAssignments = o.DatabaseNames.Select(db => new DatabaseRoleAssignment(db, ["db_owner"])).ToList();
+        });
+        var result = remove
+            ? await fixture.Service.RemoveUserAsync(options, token)
+            : await fixture.Service.SetUserAccessAsync(options, token);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(2, fixture.Gateway.NonQueries.Count);
+        Assert.Contains(result.Details, d => d.StartsWith("Completed") && d.Contains("LabDB"));
+        Assert.Contains(result.Details, d => d.StartsWith("Failed") && d.Contains("second"));
+        Assert.Contains(result.Details, d => d.StartsWith("Not attempted") && d.Contains("third"));
+        var config = await fixture.LoadAsync();
+        var database = Assert.Single(config.Servers[0].Databases);
+        if (remove)
+        {
+            Assert.Empty(database.Users);
+            Assert.Equal("lab_reader", Assert.Single(config.Trash).DisplayName);
+        }
+        else
+        {
+            Assert.Equal(["db_owner"], Assert.Single(database.Users).Roles);
+        }
+    }
+
+    [Fact]
+    public async Task LoginCredentialsRemainRecoverableIfTheFirstGrantFails()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        fixture.Gateway.ScalarResults.Enqueue(1);
+        fixture.Gateway.ScalarResults.Enqueue(0);
+        fixture.Gateway.FailNonQueryNumber = 2;
+        var result = await fixture.Service.CreateUserAsync(fixture.Options(CommandKind.CreateUser, o =>
+        {
+            o.UserName = "new_user";
+            o.DatabaseName = "LabDB";
+            o.Roles = ["db_owner"];
+        }), TestContext.Current.CancellationToken);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Details, d => d.Contains("Completed: login creation"));
+        var user = Assert.Single((await fixture.LoadAsync()).Servers[0].Databases[0].Users, u => u.Username == "new_user");
+        Assert.Empty(user.Roles);
+        Assert.NotEmpty(user.Password);
+        Assert.DoesNotContain(user.Password, string.Join(" ", result.Details));
+    }
+
+    [Theory]
+    [InlineData("\"orchard,meadow\"")]
+    [InlineData("[\"orchard,meadow\"]")]
+    public async Task WebUserRemovalKeepsOneLiteralIdentifierAndReportsFinalState(string names)
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        fixture.Gateway.ScalarResults.Enqueue(1);
+        using var secret = new ProtectedSessionSecret();
+        var endpoints = new WebUiEndpoints(fixture.Service, fixture.ConfigPath, secret);
+        var (_, result, _) = await endpoints.DispatchAsync("/api/users/remove", "POST",
+            $$"""{"userName":"absent","databaseNames":{{names}}}""", TestContext.Current.CancellationToken);
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal("orchard,meadow", Assert.Single(fixture.Gateway.NonQueries).Database);
+        Assert.Contains("is absent", result.Message);
+        Assert.Empty((await fixture.LoadAsync()).Trash);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("1.5")]
+    [InlineData("2147483648")]
+    public async Task WebRejectsInvalidLimitsBeforeQuerying(string limit)
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        using var secret = new ProtectedSessionSecret();
+        var endpoints = new WebUiEndpoints(fixture.Service, fixture.ConfigPath, secret);
+        var revision = ServerConnections.GetTargetRevision((await fixture.LoadAsync()).Servers[0]);
+        var encoded = System.Text.Json.JsonSerializer.Serialize(revision);
+        var body = $$"""{"serverIdentifier":"1","targetRevision":{{encoded}},"databaseName":"LabDB","query":"SELECT 1","maxRows":{{limit}}}""";
+        foreach (var path in new[] { "/api/databases/tables", "/api/query" })
+        {
+            var (status, error, _) = await endpoints.DispatchAsync(path, "POST", body, TestContext.Current.CancellationToken);
+            Assert.Equal(400, status);
+            Assert.Contains("max", error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.Empty(fixture.Gateway.ResultSetQueries);
+    }
+
+    [Fact]
+    public async Task WebSyncSuppliesCountsWithoutStoringCredentialsInActivity()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        fixture.Gateway.DatabaseNames = ["OtherDB"];
+        using var secret = new ProtectedSessionSecret();
+        var endpoints = new WebUiEndpoints(fixture.Service, fixture.ConfigPath, secret);
+        var (_, result, data) = await endpoints.DispatchAsync("/api/servers/sync", "POST",
+            """{"serverIdentifier":"1"}""", TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(new SqlManagerService.SyncSummary(1, 0, 1, 0), data);
+        Assert.DoesNotContain("reader-password", WebUiJson.SerializeResult(result, data));
     }
 
     private static TrashEntry Trashed(string displayName, DateTimeOffset deletedAt)

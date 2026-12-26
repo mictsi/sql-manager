@@ -10,6 +10,7 @@ internal sealed class RecordingSqlServerGateway : SqlServerGateway
     public List<(string Query, string Database)> ScalarQueries { get; } = [];
     public List<(string Query, string Database, int MaxRows)> ResultSetQueries { get; } = [];
     public Queue<int> ScalarResults { get; } = new();
+    public int? FailNonQueryNumber { get; set; }
     public string? LastListingPassword { get; private set; }
     public IReadOnlyList<string> DatabaseNames { get; set; } = [];
     public IReadOnlyList<DatabaseUserRow> UserRows { get; set; } = [];
@@ -18,6 +19,10 @@ internal sealed class RecordingSqlServerGateway : SqlServerGateway
     public override Task ExecuteNonQueryAsync(string server, int? port, string username, string password, string query, string database, SqlTimeoutConfig timeouts, string trustMode, CancellationToken cancellationToken)
     {
         NonQueries.Add((query, database));
+        if (NonQueries.Count == FailNonQueryNumber)
+        {
+            throw new TimeoutException("Simulated database timeout.");
+        }
         return Task.CompletedTask;
     }
 

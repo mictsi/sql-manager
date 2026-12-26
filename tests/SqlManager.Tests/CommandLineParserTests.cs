@@ -3,6 +3,32 @@ namespace SqlManager.Tests;
 public sealed class CommandLineParserTests
 {
     [Theory]
+    [InlineData("run-query")]
+    [InlineData("remove-database")]
+    [InlineData("create-user")]
+    [InlineData("show-tables")]
+    public void SingleDatabaseCommandsKeepCommasAndRejectMultipleTargets(string command)
+    {
+        var parsed = CommandLineParser.Parse([command, "--database-name", "orchard,meadow"], "config.json");
+        Assert.True(parsed.Succeeded, parsed.Message);
+        Assert.Equal("orchard,meadow", parsed.Value!.Options.DatabaseName);
+
+        var multiple = CommandLineParser.Parse([command, "--database-name", "orchard", "--database", "meadow"], "config.json");
+        Assert.False(multiple.Succeeded);
+        Assert.Equal(2, multiple.ExitCode);
+    }
+
+    [Fact]
+    public void RemoveUserAcceptsRepeatedLiteralDatabaseNames()
+    {
+        var parsed = CommandLineParser.Parse(
+            ["remove-user", "--database-name", "orchard,meadow", "--database-name", "field"], "config.json");
+        Assert.True(parsed.Succeeded, parsed.Message);
+        Assert.Equal(["orchard,meadow", "field"], parsed.Value!.Options.DatabaseNames);
+        Assert.Null(parsed.Value.Options.DatabaseName);
+    }
+
+    [Theory]
     [InlineData("0", false)]
     [InlineData("1", true)]
     [InlineData("65535", true)]

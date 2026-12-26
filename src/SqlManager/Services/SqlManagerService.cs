@@ -633,7 +633,12 @@ internal sealed class SqlManagerService
                 $"Connection '{context.ServerDisplayName}' responded successfully using {SqlProviders.GetDisplayName(context.Provider)}.");
         });
 
-    public Task<OperationResult> SyncServerAsync(CommandOptions options, CancellationToken cancellationToken)
+    internal sealed record SyncSummary(int DiscoveredDatabases, int DiscoveredUsers, int TrashedDatabases, int TrashedUsers);
+
+    public async Task<OperationResult> SyncServerAsync(CommandOptions options, CancellationToken cancellationToken)
+        => await SyncServerWithSummaryAsync(options, cancellationToken);
+
+    internal Task<OperationResult<SyncSummary>> SyncServerWithSummaryAsync(CommandOptions options, CancellationToken cancellationToken)
         => ExecuteAsync(async () =>
         {
             using var configLock = await ConfigStore.AcquireWriteLockAsync(options.ConfigPath, cancellationToken);
@@ -723,7 +728,8 @@ internal sealed class SqlManagerService
                 details.Add($"The server no longer reports {trashedDatabases} database(s) and {trashedUsers} user record(s); they were moved to the trash bin, where their stored passwords can still be recovered.");
             }
 
-            return OperationResult.Success(
+            return OperationResult<SyncSummary>.Success(
+                new SyncSummary(discoveredDatabases, discoveredUsers, trashedDatabases, trashedUsers),
                 $"Synchronized {databaseNames.Count} database(s) and {userCount} user record(s) from '{context.ServerName}'.",
                 [.. details]);
         });
@@ -764,6 +770,10 @@ internal sealed class SqlManagerService
             var context = await ResolveServerContextAsync(options, persistSettings: false, cancellationToken);
             var adminPassword = Require(context.AdminPassword, "ShowTables requires AdminPassword.");
             var databaseName = Require(options.DatabaseName, "ShowTables requires DatabaseName.");
+            if (context.Provider == SqlProviders.MySql)
+            {
+                await RequireDatabasesAsync(context, [databaseName], cancellationToken);
+            }
             var resultSet = await QueryResultSetAsync(
                 context,
                 adminPassword,
@@ -955,154 +965,144 @@ END
         });
 
     public Task<OperationResult> CreateUserAsync(CommandOptions options, CancellationToken cancellationToken)
-        => ExecuteAsync(async () =>
-        {
-            using var configLock = await ConfigStore.AcquireWriteLockAsync(options.ConfigPath, cancellationToken);
-            var context = await ResolveServerContextAsync(options, true, cancellationToken);
-            var adminPassword = Require(context.AdminPassword, "CreateUser requires AdminPassword.");
-            var databaseName = Require(options.DatabaseName, "CreateUser requires DatabaseName.");
-            var userName = Require(options.UserName, "CreateUser requires UserName.");
-            var roles = NormalizeRoles(options.Roles, context.Provider);
-            if (roles.Count == 0)
-            {
-                throw new UserInputException("CreateUser requires Roles.");
-            }
-
-            var loginExistsQuery = IsSqlServer(context.Provider)
-                ? $"SELECT COUNT(1) FROM sys.server_principals WHERE name = {QuoteSqlLiteral(userName)};"
-                : IsPostgreSql(context.Provider)
-                    ? $"SELECT COUNT(1) FROM pg_roles WHERE rolname = {QuotePostgreSqlLiteral(userName)};"
-                    : $"SELECT COUNT(1) FROM mysql.user WHERE User = {QuoteMySqlLiteral(userName)} AND Host = '%';";
-            var loginExists = await ExecuteScalarIntAsync(
-                context,
-                adminPassword,
-                loginExistsQuery,
-                context.AdminDatabase,
-                cancellationToken) > 0;
-
-            var resolvedPassword = ResolveRequestedPassword(options.NewUserPassword, loginExists, context.ServerConfig, userName);
-            await EnsureServerLoginAsync(context, adminPassword, databaseName, userName, resolvedPassword.Password, loginExists, !string.IsNullOrWhiteSpace(options.NewUserPassword), cancellationToken);
-            var serverConfig = GetOrCreateServer(context);
-            if (!loginExists || !string.IsNullOrWhiteSpace(options.NewUserPassword))
-            {
-                await SaveLoginPasswordAsync(options, context, serverConfig, databaseName, userName, resolvedPassword.Password);
-            }
-            var membershipQuery = BuildRoleMembershipSyncQuery(context, databaseName, userName, roles, failIfUserMissing: false);
-            await ExecuteNonQueryAsync(context, adminPassword, membershipQuery, GetAdministrativeExecutionDatabase(context, databaseName), cancellationToken);
-
-            var databaseConfig = GetOrCreateDatabase(serverConfig, databaseName);
-            var userConfig = GetOrCreateUser(serverConfig, databaseConfig, userName);
-            userConfig.Password = resolvedPassword.Password;
-            userConfig.Roles = roles.ToList();
-            userConfig.ConnectionString = BuildConnectionString(context, databaseName, userName, resolvedPassword.Password);
-            AddVersion(userConfig.VersionHistory, "User created or updated.", BuildUserVersionDetails(serverConfig, databaseConfig, userConfig));
-            context.Config.SelectedServerName = context.ServerIdentifier;
-            await SaveEditableConfigAsync(options.ConfigPath, context.Config, options.EncryptionPassword, cancellationToken);
-
-            return OperationResult.Success(
-                $"SQL user '{userName}' is ready for database '{databaseName}'.",
-                resolvedPassword.SourceMessage,
-                $"Connection string: {userConfig.ConnectionString}");
-        });
+        => ApplyUserAccessAsync(options, singleDatabase: true, cancellationToken);
 
     public Task<OperationResult> SetUserAccessAsync(CommandOptions options, CancellationToken cancellationToken)
+        => ApplyUserAccessAsync(options, singleDatabase: false, cancellationToken);
+
+    private Task<OperationResult> ApplyUserAccessAsync(CommandOptions options, bool singleDatabase, CancellationToken cancellationToken)
         => ExecuteAsync(async () =>
         {
             using var configLock = await ConfigStore.AcquireWriteLockAsync(options.ConfigPath, cancellationToken);
             var context = await ResolveServerContextAsync(options, true, cancellationToken);
-            var adminPassword = Require(context.AdminPassword, "SetUserAccess requires AdminPassword.");
-            var userName = Require(options.UserName, "SetUserAccess requires UserName.");
-            var assignments = NormalizeDatabaseRoleAssignments(options.DatabaseRoleAssignments, context.Provider);
+            var adminPassword = Require(context.AdminPassword, "An admin password is required to manage access.");
+            var userName = Require(options.UserName, "A user name is required to manage access.");
+            var server = GetOrCreateServer(context);
+            var addOnly = singleDatabase || options.Command == CommandKind.CreateUser;
+            var assignments = NormalizeDatabaseRoleAssignments(singleDatabase
+                ? [new DatabaseRoleAssignment(Require(options.DatabaseName, "CreateUser requires DatabaseName."), options.Roles)]
+                : options.DatabaseRoleAssignments, server);
             if (assignments.Count == 0)
             {
-                throw new UserInputException("SetUserAccess requires at least one database role selection.");
+                throw new UserInputException("Specify at least one database to change access.");
+            }
+            if (addOnly && assignments.Any(a => a.Roles.Count == 0))
+            {
+                throw new UserInputException("Select at least one role for each database when creating a user.");
             }
 
-            var loginExistsQuery = IsSqlServer(context.Provider)
-                ? $"SELECT COUNT(1) FROM sys.server_principals WHERE name = {QuoteSqlLiteral(userName)};"
-                : IsPostgreSql(context.Provider)
-                    ? $"SELECT COUNT(1) FROM pg_roles WHERE rolname = {QuotePostgreSqlLiteral(userName)};"
-                    : $"SELECT COUNT(1) FROM mysql.user WHERE User = {QuoteMySqlLiteral(userName)} AND Host = '%';";
-            var loginExists = await ExecuteScalarIntAsync(
-                context,
-                adminPassword,
-                loginExistsQuery,
-                context.AdminDatabase,
-                cancellationToken) > 0;
-
-            var serverConfig = GetOrCreateServer(context);
-            var knownPassword = GetStoredPasswordForUser(serverConfig, userName);
-            var passwordForConfig = knownPassword;
-            string passwordMessage;
-
-            if (!loginExists)
+            // Check every target before creating a login, rotating its password or granting anything.
+            await RequireDatabasesAsync(context, assignments.Select(a => a.DatabaseName), cancellationToken);
+            var loginExists = await LoginExistsAsync(context, userName, cancellationToken);
+            var firstGrant = assignments.FirstOrDefault(a => a.Roles.Count > 0);
+            if (!loginExists && firstGrant is null)
             {
-                var firstAssignedDatabase = assignments.FirstOrDefault(assignment => assignment.Roles.Count > 0)?.DatabaseName;
-                if (string.IsNullOrWhiteSpace(firstAssignedDatabase))
-                {
-                    throw new UserInputException("At least one database role must be selected when creating a new SQL login.");
-                }
-
-                passwordForConfig = string.IsNullOrWhiteSpace(options.NewUserPassword)
-                    ? _passwordGenerator.Generate()
-                    : options.NewUserPassword!;
-                passwordMessage = string.IsNullOrWhiteSpace(options.NewUserPassword)
-                    ? "Password was generated automatically."
-                    : "Password was set from the supplied NewUserPassword value.";
-
-                await EnsureServerLoginAsync(context, adminPassword, firstAssignedDatabase, userName, passwordForConfig, false, false, cancellationToken);
-                await SaveLoginPasswordAsync(options, context, serverConfig, firstAssignedDatabase, userName, passwordForConfig);
+                throw new UserInputException("At least one database role must be selected when creating a new SQL login.");
             }
-            else if (!string.IsNullOrWhiteSpace(options.NewUserPassword))
-            {
-                passwordForConfig = options.NewUserPassword!;
-                passwordMessage = "Password was set from the supplied NewUserPassword value.";
 
-                await EnsureServerLoginAsync(context, adminPassword, assignments[0].DatabaseName, userName, passwordForConfig, true, true, cancellationToken);
-                await SaveLoginPasswordAsync(options, context, serverConfig, assignments[0].DatabaseName, userName, passwordForConfig);
-            }
-            else if (!string.IsNullOrWhiteSpace(knownPassword))
+            var password = ResolveRequestedPassword(options.NewUserPassword, loginExists, server, userName, allowUnknown: !singleDatabase);
+            var changes = new List<AccessChange>();
+            if (!loginExists || !string.IsNullOrWhiteSpace(options.NewUserPassword))
             {
-                passwordMessage = "Password was reused from the config.";
-            }
-            else
-            {
-                passwordMessage = "Existing login password is not stored in config. Saved connection strings will use a password placeholder.";
+                var loginDatabase = (firstGrant ?? assignments[0]).DatabaseName;
+                changes.Add(new AccessChange(loginExists ? "login password update" : "login creation",
+                    () => EnsureServerLoginAsync(context, adminPassword, loginDatabase, userName, password.Password, loginExists, updatePassword: loginExists, cancellationToken),
+                    () => RecordLoginPassword(server, loginDatabase, userName, password.Password)));
             }
 
             foreach (var assignment in assignments)
             {
+                var databaseName = assignment.DatabaseName;
                 if (assignment.Roles.Count == 0)
                 {
-                    await RemoveDatabaseUserAsync(context, adminPassword, assignment.DatabaseName, userName, cancellationToken);
-                    SoftDeleteUsersFromConfigDatabases(context.Config, serverConfig, userName, [assignment.DatabaseName], options.EncryptionPassword);
-                }
-                else
-                {
-                    var syncQuery = BuildRoleMembershipSyncQuery(context, assignment.DatabaseName, userName, assignment.Roles, failIfUserMissing: false);
-                    await ExecuteNonQueryAsync(context, adminPassword, syncQuery, GetAdministrativeExecutionDatabase(context, assignment.DatabaseName), cancellationToken);
-
-                    var databaseConfig = GetOrCreateDatabase(serverConfig, assignment.DatabaseName);
-                    var userConfig = GetOrCreateUser(serverConfig, databaseConfig, userName);
-                    userConfig.Password = passwordForConfig;
-                    userConfig.Roles = assignment.Roles.ToList();
-                    userConfig.ConnectionString = BuildConnectionString(context, assignment.DatabaseName, userName, passwordForConfig);
-                    AddVersion(userConfig.VersionHistory, "User access updated.", BuildUserVersionDetails(serverConfig, databaseConfig, userConfig));
+                    changes.Add(RemoveAccessChange(context, server, databaseName, userName, options.EncryptionPassword, cancellationToken));
+                    continue;
                 }
 
-                // Each assignment is committed independently by the database server.
-                await SaveEditableConfigAsync(options.ConfigPath, context.Config, options.EncryptionPassword, CancellationToken.None);
+                var query = BuildRoleMembershipSyncQuery(context, databaseName, userName, assignment.Roles, addOnly);
+                changes.Add(new AccessChange($"role update on '{databaseName}'",
+                    () => ExecuteNonQueryAsync(context, adminPassword, query, GetAdministrativeExecutionDatabase(context, databaseName), cancellationToken),
+                    () =>
+                    {
+                        var database = GetOrCreateDatabase(server, databaseName);
+                        var user = GetOrCreateUser(server, database, userName);
+                        user.Password = password.Password;
+                        user.Roles = addOnly
+                            ? user.Roles.Union(assignment.Roles, StringComparer.OrdinalIgnoreCase).ToList()
+                            : assignment.Roles.ToList();
+                        user.ConnectionString = BuildConnectionString(context, databaseName, userName, password.Password);
+                        AddVersion(user.VersionHistory, addOnly ? "User created or granted roles." : "User access updated.",
+                            BuildUserVersionDetails(server, database, user));
+                    }));
             }
 
-            var assignmentSummary = string.Join(", ",
-                assignments.Select(assignment => $"{assignment.DatabaseName}=[{(assignment.Roles.Count == 0 ? "no access" : string.Join('/', assignment.Roles))}]")
-            );
+            var failure = await ApplyAccessChangesAsync(options, context, changes, cancellationToken);
+            if (failure is not null) return failure;
 
-            return OperationResult.Success(
-                $"Updated database access for '{userName}' on '{context.ServerName}'.",
-                passwordMessage,
-                $"Applied: {assignmentSummary}");
+            if (singleDatabase)
+            {
+                return OperationResult.Success(
+                    $"SQL user '{userName}' is ready for database '{options.DatabaseName}'.",
+                    password.SourceMessage,
+                    $"Connection string: {BuildConnectionString(context, assignments[0].DatabaseName, userName, password.Password)}");
+            }
+
+            var summary = assignments.Select(a =>
+                $"'{a.DatabaseName}'=[{(a.Roles.Count == 0 ? "no access" : string.Join('/', a.Roles))}]");
+            return OperationResult.Success($"Updated database access for '{userName}' on '{context.ServerName}'.",
+                password.SourceMessage, $"Applied: {string.Join(", ", summary)}");
         });
+
+    private async Task<bool> LoginExistsAsync(ResolvedServerContext context, string userName, CancellationToken cancellationToken)
+    {
+        var query = IsSqlServer(context.Provider)
+            ? $"SELECT COUNT(1) FROM sys.server_principals WHERE name = {QuoteSqlLiteral(userName)};"
+            : IsPostgreSql(context.Provider)
+                ? $"SELECT COUNT(1) FROM pg_roles WHERE rolname = {QuotePostgreSqlLiteral(userName)};"
+                : $"SELECT COUNT(1) FROM mysql.user WHERE User = {QuoteMySqlLiteral(userName)} AND Host = '%';";
+        return await ExecuteScalarIntAsync(context, context.AdminPassword, query, context.AdminDatabase, cancellationToken) > 0;
+    }
+
+    private sealed record AccessChange(string Description, Func<Task> Apply, Action Record);
+
+    private AccessChange RemoveAccessChange(ResolvedServerContext context, ServerConfig server, string databaseName,
+        string userName, string? encryptionPassword, CancellationToken cancellationToken)
+        => new($"removal from '{databaseName}'",
+            () => RemoveDatabaseUserAsync(context, context.AdminPassword, databaseName, userName, cancellationToken),
+            () => SoftDeleteUsersFromConfigDatabases(context.Config, server, userName, [databaseName], encryptionPassword));
+
+    private async Task<OperationResult?> ApplyAccessChangesAsync(CommandOptions options, ResolvedServerContext context,
+        IReadOnlyList<AccessChange> changes, CancellationToken cancellationToken)
+    {
+        // Database changes commit independently. Once a statement succeeds, finish recording it
+        // even if the caller cancels before the next operation.
+        for (var index = 0; index < changes.Count; index++)
+        {
+            var change = changes[index];
+            var applied = false;
+            var result = await ExecuteAsync(async () =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await change.Apply();
+                applied = true;
+                change.Record();
+                context.Config.SelectedServerName = context.ServerIdentifier;
+                await SaveEditableConfigAsync(options.ConfigPath, context.Config, options.EncryptionPassword, CancellationToken.None);
+                return OperationResult.Success(change.Description);
+            });
+            if (result.Succeeded) continue;
+
+            var details = changes.Take(index).Select(c => $"Completed: {c.Description}.").ToList();
+            details.Add(applied
+                ? $"Applied on the server but not saved to config: {change.Description}."
+                : $"Failed: {change.Description}.");
+            details.AddRange(changes.Skip(index + 1).Select(c => $"Not attempted: {c.Description}."));
+            details.Add("Check live access and sync before retrying.");
+            return OperationResult.Failure($"Access changes incomplete. {result.Message}", result.ExitCode, [.. details]);
+        }
+
+        return null;
+    }
 
     public Task<OperationResult> AddRoleAsync(CommandOptions options, CancellationToken cancellationToken)
         => ExecuteAsync(async () =>
@@ -1118,6 +1118,7 @@ END
                 throw new UserInputException("AddRole requires Roles.");
             }
 
+            await RequireDatabasesAsync(context, [databaseName], cancellationToken);
             var query = BuildAddRolesQuery(context, databaseName, userName, roles);
             await ExecuteNonQueryAsync(context, adminPassword, query, GetAdministrativeExecutionDatabase(context, databaseName), cancellationToken);
 
@@ -1147,6 +1148,7 @@ END
                 throw new UserInputException("RemoveRole requires Roles.");
             }
 
+            await RequireDatabasesAsync(context, [databaseName], cancellationToken);
             var query = BuildRemoveRolesQuery(context, databaseName, userName, roles);
             await ExecuteNonQueryAsync(context, adminPassword, query, GetAdministrativeExecutionDatabase(context, databaseName), cancellationToken);
 
@@ -1168,6 +1170,10 @@ END
             var context = await ResolveServerContextAsync(options, persistSettings: false, cancellationToken);
             var adminPassword = Require(context.AdminPassword, "ShowUsers requires AdminPassword.");
             var databaseName = Require(options.DatabaseName, "ShowUsers requires DatabaseName.");
+            if (context.Provider == SqlProviders.MySql)
+            {
+                await RequireDatabasesAsync(context, [databaseName], cancellationToken);
+            }
             var rows = await QueryDatabaseUsersAsync(context, adminPassword, databaseName, cancellationToken);
             var message = rows.Count == 0
                 ? $"No matching users were found in database '{databaseName}'."
@@ -1209,41 +1215,38 @@ END
             var adminPassword = Require(context.AdminPassword, "RemoveUser requires AdminPassword.");
             var userName = Require(options.UserName, "RemoveUser requires UserName.");
 
+            var server = GetOrCreateServer(context);
             var removeServerLogin = options.RemoveServerLogin;
             // SQL Server keeps database principals separately from logins. PostgreSQL and
             // MySQL remove the account's memberships and grants when the account is dropped.
             IReadOnlyList<string> selectedDatabases = [];
             if (!removeServerLogin)
             {
-                selectedDatabases = GetRequestedDatabaseNames(options, GetOrCreateServer(context).DatabaseNameComparer);
+                selectedDatabases = GetRequestedDatabaseNames(options, server.DatabaseNameComparer);
+                await RequireDatabasesAsync(context, selectedDatabases, cancellationToken);
             }
             else if (IsSqlServer(context.Provider))
             {
                 selectedDatabases = await LoadServerDatabaseNamesAsync(context, adminPassword, cancellationToken);
             }
 
-            foreach (var databaseName in selectedDatabases)
-            {
-                await RemoveDatabaseUserAsync(context, adminPassword, databaseName, userName, cancellationToken);
-            }
-
-            var serverConfig = GetOrCreateServer(context);
+            var changes = selectedDatabases.Select(name =>
+                RemoveAccessChange(context, server, name, userName, options.EncryptionPassword, cancellationToken)).ToList();
             if (removeServerLogin)
             {
-                var dropLoginQuery = BuildDropLoginQuery(context, userName);
-                await ExecuteNonQueryAsync(context, adminPassword, dropLoginQuery, context.AdminDatabase, cancellationToken);
+                changes.Add(new AccessChange("server login removal",
+                    () => ExecuteNonQueryAsync(context, adminPassword, BuildDropLoginQuery(context, userName), context.AdminDatabase, cancellationToken),
+                    () => SoftDeleteUsersFromConfigDatabases(context.Config, server, userName,
+                        IsSqlServer(context.Provider) ? selectedDatabases : null, options.EncryptionPassword)));
             }
 
-            var removedFrom = removeServerLogin && !IsSqlServer(context.Provider) ? null : selectedDatabases;
-            SoftDeleteUsersFromConfigDatabases(context.Config, serverConfig, userName, removedFrom, options.EncryptionPassword);
+            var failure = await ApplyAccessChangesAsync(options, context, changes, cancellationToken);
+            if (failure is not null) return failure;
 
-            context.Config.SelectedServerName = context.ServerIdentifier;
-            await SaveEditableConfigAsync(options.ConfigPath, context.Config, options.EncryptionPassword, cancellationToken);
-
-            var scopeMessage = removeServerLogin
-                ? $"Removed '{userName}' and its server login."
-                : $"Removed '{userName}' from {selectedDatabases.Count} database(s).";
-            return OperationResult.Success(scopeMessage);
+            // Provider statements are idempotent and do not reliably report how many grants changed.
+            return OperationResult.Success(removeServerLogin
+                ? $"Server login '{userName}' is absent."
+                : $"Managed access for '{userName}' is absent from {selectedDatabases.Count} requested database(s).");
         });
 
     public Task<OperationResult> UpdatePasswordAsync(CommandOptions options, CancellationToken cancellationToken)
@@ -1253,19 +1256,7 @@ END
             var context = await ResolveServerContextAsync(options, true, cancellationToken);
             var adminPassword = Require(context.AdminPassword, "UpdatePassword requires AdminPassword.");
             var userName = Require(options.UserName, "UpdatePassword requires UserName.");
-            var loginExistsQuery = IsSqlServer(context.Provider)
-                ? $"SELECT COUNT(1) FROM sys.server_principals WHERE name = {QuoteSqlLiteral(userName)};"
-                : IsPostgreSql(context.Provider)
-                    ? $"SELECT COUNT(1) FROM pg_roles WHERE rolname = {QuotePostgreSqlLiteral(userName)};"
-                    : $"SELECT COUNT(1) FROM mysql.user WHERE User = {QuoteMySqlLiteral(userName)} AND Host = '%';";
-            var loginExists = await ExecuteScalarIntAsync(
-                context,
-                adminPassword,
-                loginExistsQuery,
-                context.AdminDatabase,
-                cancellationToken);
-
-            if (loginExists == 0)
+            if (!await LoginExistsAsync(context, userName, cancellationToken))
             {
                 var subject = IsPostgreSql(context.Provider) ? "Role" : "Login";
                 throw new UserInputException($"{subject} '{userName}' does not exist on '{context.ServerName}'.");
@@ -1277,13 +1268,7 @@ END
             {
                 var databaseName = Require(options.DatabaseName,
                     "Supply --database-name to store the generated password for this login, or supply --new-user-password.");
-                var databaseExists = await ExecuteScalarIntAsync(context, adminPassword,
-                    BuildDatabaseExistsQuery(context.Provider, databaseName), context.AdminDatabase, cancellationToken);
-                if (databaseExists == 0)
-                {
-                    throw new UserInputException($"Database '{databaseName}' does not exist on '{context.ServerName}'.");
-                }
-
+                await RequireDatabasesAsync(context, [databaseName], cancellationToken);
                 GetOrCreateUser(serverConfig, GetOrCreateDatabase(serverConfig, databaseName), userName);
             }
 
@@ -2404,14 +2389,13 @@ END
             VersionHistory = versionHistory.Select(CloneVersion).ToList()
         };
 
-    private async Task SaveLoginPasswordAsync(CommandOptions options, ResolvedServerContext context, ServerConfig server, string databaseName, string userName, string password)
+    private static void RecordLoginPassword(ServerConfig server, string databaseName, string userName, string password)
     {
         // The login exists even if its first grant fails or the caller cancels next.
         var database = GetOrCreateDatabase(server, databaseName);
         var user = GetOrCreateUser(server, database, userName);
         UpdateUserPasswordInConfig(server, userName, password);
         AddVersion(user.VersionHistory, "Server login password saved.", BuildUserVersionDetails(server, database, user));
-        await SaveEditableConfigAsync(options.ConfigPath, context.Config, options.EncryptionPassword, CancellationToken.None);
     }
 
     private static void UpdateUserPasswordInConfig(ServerConfig server, string userName, string password)
@@ -2426,7 +2410,7 @@ END
         }
     }
 
-    private ResolvedPassword ResolveRequestedPassword(string? providedPassword, bool loginExists, ServerConfig? serverConfig, string userName)
+    private ResolvedPassword ResolveRequestedPassword(string? providedPassword, bool loginExists, ServerConfig? serverConfig, string userName, bool allowUnknown)
     {
         if (!string.IsNullOrWhiteSpace(providedPassword))
         {
@@ -2439,6 +2423,11 @@ END
             if (!string.IsNullOrWhiteSpace(storedPassword))
             {
                 return new ResolvedPassword(storedPassword, "Password was reused from the config.");
+            }
+
+            if (allowUnknown)
+            {
+                return new ResolvedPassword(string.Empty, "Existing login password is not stored in config. Saved connection strings will use a password placeholder.");
             }
 
             throw new UserInputException("The login already exists, but no password is available in config. Supply NewUserPassword so the utility can update the login password and generate a valid connection string.");
@@ -2680,49 +2669,47 @@ END
         return normalized;
     }
 
-    private static List<DatabaseRoleAssignment> NormalizeDatabaseRoleAssignments(IReadOnlyList<DatabaseRoleAssignment> assignments, string provider)
+    private static List<DatabaseRoleAssignment> NormalizeDatabaseRoleAssignments(IReadOnlyList<DatabaseRoleAssignment> assignments, ServerConfig server)
     {
         var normalized = new List<DatabaseRoleAssignment>();
+        var seen = new HashSet<string>(server.DatabaseNameComparer);
         foreach (var assignment in assignments)
         {
             var databaseName = Require(assignment.DatabaseName, "Database role assignments require DatabaseName.");
+            if (!seen.Add(databaseName))
+            {
+                throw new UserInputException($"Specify all roles for database '{databaseName}' in one assignment.");
+            }
             var roles = assignment.Roles.Count == 0
                 ? []
-                : NormalizeRoles(assignment.Roles, provider);
+                : NormalizeRoles(assignment.Roles, server.Provider);
             normalized.Add(new DatabaseRoleAssignment(databaseName, roles));
         }
 
         return normalized;
     }
 
-    private static string BuildRoleMembershipSyncQuery(ResolvedServerContext context, string databaseName, string userName, IReadOnlyCollection<string> desiredRoles, bool failIfUserMissing)
+    private static string BuildRoleMembershipSyncQuery(ResolvedServerContext context, string databaseName, string userName, IReadOnlyCollection<string> desiredRoles, bool addOnly)
         => IsSqlServer(context.Provider)
-            ? BuildSqlServerRoleMembershipSyncQuery(userName, desiredRoles, failIfUserMissing)
+            ? BuildSqlServerRoleMembershipSyncQuery(userName, desiredRoles, addOnly)
             : IsPostgreSql(context.Provider)
-                ? BuildPostgreSqlRoleMembershipSyncQuery(databaseName, userName, desiredRoles, failIfUserMissing)
+                ? BuildPostgreSqlRoleMembershipSyncQuery(databaseName, userName, desiredRoles, failIfUserMissing: false)
                 : BuildMySqlRoleMembershipSyncQuery(databaseName, userName, desiredRoles);
 
-    private static string BuildSqlServerRoleMembershipSyncQuery(string userName, IReadOnlyCollection<string> desiredRoles, bool failIfUserMissing)
+    private static string BuildSqlServerRoleMembershipSyncQuery(string userName, IReadOnlyCollection<string> desiredRoles, bool addOnly)
     {
         var quotedUser = QuoteSqlServerIdentifier(userName);
         var queryBuilder = new StringBuilder();
-        if (failIfUserMissing)
-        {
-            queryBuilder.AppendLine($"IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = {QuoteSqlLiteral(userName)})");
-            queryBuilder.AppendLine("    THROW 50000, 'Database user does not exist.', 1;");
-        }
-        else
-        {
-            queryBuilder.AppendLine($"IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = {QuoteSqlLiteral(userName)})");
-            queryBuilder.AppendLine("BEGIN");
-            queryBuilder.AppendLine($"    CREATE USER {quotedUser} FOR LOGIN {quotedUser};");
-            queryBuilder.AppendLine("END");
-        }
+        queryBuilder.AppendLine($"IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = {QuoteSqlLiteral(userName)})");
+        queryBuilder.AppendLine("BEGIN");
+        queryBuilder.AppendLine($"    CREATE USER {quotedUser} FOR LOGIN {quotedUser};");
+        queryBuilder.AppendLine("END");
 
         foreach (var role in SupportedSqlServerRoles)
         {
             var quotedRole = QuoteSqlServerIdentifier(role);
             var wantsRole = desiredRoles.Contains(role, StringComparer.OrdinalIgnoreCase);
+            if (addOnly && !wantsRole) continue;
             queryBuilder.AppendLine(wantsRole ? "IF NOT EXISTS (" : "IF EXISTS (");
             queryBuilder.AppendLine("    SELECT 1");
             queryBuilder.AppendLine("    FROM sys.database_role_members drm");
@@ -3042,7 +3029,22 @@ ORDER BY derived.username, derived.loginname;
             : "SELECT 1;";
 
     private static int ResolveMaxRows(CommandOptions options)
-        => options.MaxRows is > 0 ? options.MaxRows.Value : QueryResultReader.DefaultMaxRows;
+        => options.MaxRows is <= 0
+            ? throw new UserInputException("Max rows must be a positive whole number.")
+            : options.MaxRows ?? QueryResultReader.DefaultMaxRows;
+
+    private async Task RequireDatabasesAsync(ResolvedServerContext context, IEnumerable<string> names, CancellationToken cancellationToken)
+    {
+        foreach (var name in names)
+        {
+            var count = await ExecuteScalarIntAsync(context, context.AdminPassword,
+                BuildDatabaseExistsQuery(context.Provider, name), context.AdminDatabase, cancellationToken);
+            if (count == 0)
+            {
+                throw new UserInputException($"Database '{name}' does not exist or is unavailable on '{context.ServerName}'.");
+            }
+        }
+    }
 
     private static string BuildDatabaseExistsQuery(string provider, string databaseName)
         => IsSqlServer(provider)

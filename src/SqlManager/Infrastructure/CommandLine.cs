@@ -205,6 +205,10 @@ internal static class CommandLineParser
             var configPath = GetSingleOrDefault(optionMap, defaultConfigPath, "configpath", "config") ?? defaultConfigPath;
             var roles = ParseRoles(optionMap);
             var databaseNames = ParseDatabaseNames(optionMap);
+            if (databaseNames.Count > 1 && command != CommandKind.RemoveUser)
+            {
+                throw new InvalidOperationException("Specify only one database name for this command.");
+            }
             var removeLogin = GetBooleanOption(optionMap, "removeserverlogin");
             var removalScope = ParseRemovalScope(GetSingleOrDefault(optionMap, null, "removalscope"), removeLogin);
             var provider = ParseProvider(GetSingleOrDefault(optionMap, null, "provider", "serverprovider"));
@@ -251,7 +255,7 @@ internal static class CommandLineParser
                     SqlServerTrustMode = GetSingleOrDefault(optionMap, null, "trustservercertificate", "trustmode"),
                     ConnectionTimeoutSeconds = connectionTimeout,
                     CommandTimeoutSeconds = commandTimeout,
-                    DatabaseName = databaseNames.Count > 0 ? databaseNames[^1] : null,
+                    DatabaseName = databaseNames.Count == 1 ? databaseNames[0] : null,
                     DatabaseNames = databaseNames,
                     UserName = GetSingleOrDefault(optionMap, null, "username", "user"),
                     Roles = roles,
@@ -453,14 +457,18 @@ internal static class CommandLineParser
                 continue;
             }
 
-            values.AddRange(keyValues.SelectMany(value => value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)));
+            // Commas are legal in identifiers. Each occurrence names one database.
+            foreach (var value in keyValues)
+            {
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    throw new InvalidOperationException("Database name cannot be blank.");
+                }
+                values.Add(value.Trim());
+            }
         }
 
-        return values
-            .Where(value => !string.IsNullOrWhiteSpace(value))
-            .Distinct(StringComparer.Ordinal)
-            .ToList()
-            .AsReadOnly();
+        return values.AsReadOnly();
     }
 
     // A parse error can occur before the output switch is processed.

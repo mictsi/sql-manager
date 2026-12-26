@@ -215,6 +215,7 @@ Compatibility notes:
 - `sql-manager --version` is supported in addition to `sql-manager version`
 - PowerShell-style compatibility is still supported, for example `--action CreateUser`
 - Many server-scoped commands can reuse the selected connection and stored admin credentials from config when those options are omitted
+- **3.1.1 compatibility change** Each `--database-name` or `--database` argument is one literal name. For example, `--database-name "orchard,meadow"` targets a single database. For multiple removals, use `remove-user --user-name demo --database-name orchard --database-name meadow`. Other commands reject repeated database arguments.
 - `--json` or `--output json` prints one document and implies `--non-interactive`. Its `exitCode` matches the process status. Validation errors return 2. `help --json` includes `data.commands` and `data.notes`, and `version --json` includes `data.version`. Interactive launch modes reject JSON output
 - `--quiet` keeps text output but prints only failures and data tables
 - Slash-prefixed switches such as `/json` are accepted on Windows only, so absolute POSIX paths work as option values on Linux and macOS
@@ -272,6 +273,10 @@ Create a SQL Server user with generated password and two roles:
 ```
 
 ### Removing access safely
+
+**Create User** adds the selected roles and preserves existing grants. Use `set-user-access` to replace the roles on specific databases. Supply one `--access` per database, such as `--access LabDB=db_owner,db_datareader`. An empty assignment such as `--access LabDB=` revokes managed access for that database. Duplicate assignments are rejected.
+
+SQL Manager checks the requested databases before changing a login or its grants. Each completed change is saved independently. If a later step fails, the error details identify completed, failed and unattempted steps. Check live access and sync the connection before retrying.
 
 Starting with 3.1.0, `remove-user` defaults to **Database** and requires at least one database name. Repeat `--database-name` for several databases. This example keeps the login and its access to other databases.
 
@@ -391,6 +396,10 @@ Pick one with the arrow keys and Enter. To skip the question, start a front end 
 
 The main menu and dialogs fit an 80 × 24 terminal. Use Tab to move through fields and action buttons, Enter to activate a button, and Esc to go back.
 
+In the role matrix, focus a checkbox to see its full database name. **Create User** leaves unchecked rows alone. **Manage Roles** submits only changed rows. Review the list of grants and removals before choosing **Apply**.
+
+Editing a connection preserves the active selection. If another session changes the connection, refresh and reopen it before saving.
+
 Current TUI areas include:
 
 - Server management: select active server, add, edit, or remove a connection, sync configuration, and show or manage databases
@@ -468,13 +477,13 @@ The **Scope** on the remove-user form decides how far the removal reaches:
 - **Database** removes the user only from the databases listed on the form
 - **Server** drops the login itself, which reaches every database on that connection whatever the list says. The API also accepts `Both`, which does the same thing as `Server`
 
-The form opens on **Database**. A row’s **Remove** button fills in that database. Check the user and scope in the confirmation before proceeding.
+The form opens on **Database**. A row’s **Remove** button fills in that database. Use **Add database** for each additional name. The confirmation lists the exact targets and their count.
 
 **Create user**, **Set access**, **Add role** and **Remove role** offer the roles the provider supports. Review the grants and potential revocations in the preview. In **Set access**, clearing every role on a database removes access to it after confirmation. Use the minus button to leave that database out of the change.
 
 ### Working with results
 
-Click a column header or focus it and press Enter or Space to sort. Press it again to reverse the order. The grid shows the row count, elapsed time and any truncation. Use **Has SQL NULL** to find rows containing a null. Text search for `NULL` matches the literal text.
+Click a column header or focus it and press Enter or Space to sort. Press it again to reverse the order. The grid compares decimal values at their original precision. The grid shows the row count, elapsed time and any truncation. Leave **Max rows** blank for the default of 500 or enter a positive whole number. Use **Has SQL NULL** to find rows containing a null. Text search for `NULL` matches the literal text.
 
 **Copy CSV**, **Download CSV** and **Download JSON** use the filtered rows in their current order. CSV writes SQL null as `\N` and an empty string as an empty field. Text consisting of one or more backslashes followed by a single uppercase `N` gains one leading backslash. For lossless nulls and arrays, use the JSON file with its `columns` and `rows` arrays.
 
@@ -488,16 +497,18 @@ Results are also where the work happens:
 ### Query console
 
 - **Ctrl+Enter** runs. With text selected, only the selection runs, and the result says so
-- **Ctrl+Up** and **Ctrl+Down** walk the history, which also sits in a dropdown. The last 25 statements are kept in the browser tab; a statement that was refused is not among them
+- **Ctrl+Up** and **Ctrl+Down** walk the last 25 submitted statements. Returning to the newest position restores the unsent draft and its selection. The history dropdown uses the same navigation
 - **Confirm writes and drops** (on by default) asks before anything that writes, and says outright when an `UPDATE` or `DELETE` has no `WHERE` clause
-- **Read-only** refuses anything but a `SELECT`-shaped statement, rather than trusting the confirmation
+- **Read-only** checks for read-shaped SQL and recognizes ordinary leading comments. This browser check is a convenience. Use database permissions to enforce read-only access
 - The editor keeps a separate draft for each connection until the page reloads. Each submission includes the displayed database and connection revision. If another client edits the target, execution stops and the page refreshes. Confirm the new target before rerunning
 - **Queued** means the query is waiting for another operation. **Running** means it has started. **Cancel** targets only that tab’s submitted query, including while queued
+- The query panel keeps the submitted target visible while work is running. If you change databases, return to the original target to see the last result before running another statement
 
 ### Seeing what is happening
 
 - A spinner in the header names the call in flight, and the button that started it stays out of action until it finishes
-- The **Activity** panel keeps the last 100 calls with their outcome, message, and timing. It lives in the browser tab and is lost when the tab closes
+- The **Activity** panel keeps the last 100 calls with their outcome, message, and timing. Expand **Sync details** to see how many entries were discovered or moved to trash. The history lives in the browser tab and is lost when the tab closes
+- **Reload databases** and **Sync** refresh an open database list. If the selected database disappears, choose another target before running a query
 - The header says whether an admin password is currently held in the page
 
 Notes:

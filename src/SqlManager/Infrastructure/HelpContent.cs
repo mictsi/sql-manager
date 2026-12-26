@@ -51,6 +51,8 @@ internal static class HelpContent
         "Encrypted configs can be unlocked for CLI operations with --encryption-password <password>.",
         "Use --json for one result document, including help, version and validation errors. Use --quiet for failures and data only.",
         "A database port must be between 1 and 65535. Leave it blank for the provider default.",
+        "Each --database-name names one database, including any commas. Only remove-user accepts repeated database names.",
+        "Create User grants selected roles and keeps existing access. Use set-user-access to replace roles.",
         "remove-user keeps the login by default. Server, Both or --remove-server-login removes the login and all database access.",
         "Conflicting scope and login flags are rejected. Sync preserves the selected connection.",
         "set-user-access takes repeatable --access database=role,role pairs; an empty role list removes the user from that database.",
