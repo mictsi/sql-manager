@@ -43,12 +43,24 @@ internal static class Program
         }
         catch (OperationCanceledException)
         {
+            if (CommandLineParser.RequestedJsonOutput(args))
+            {
+                ui.RenderJson(OperationResult.Failure("Operation cancelled.", 130));
+                return 130;
+            }
+
             ui.WriteWarning("Operation cancelled.");
             return 130;
         }
         catch (Exception exception)
         {
             ErrorLogger.LogException("Fatal application error", exception);
+            if (CommandLineParser.RequestedJsonOutput(args))
+            {
+                ui.RenderJson(OperationResult.Failure(exception.Message));
+                return 1;
+            }
+
             ui.WriteFatal(exception.Message);
             return 1;
         }

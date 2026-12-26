@@ -28,7 +28,12 @@ internal sealed class WebUiEndpoints
         try
         {
             var body = WebUiJson.ParseBody(rawBody);
-            return await RouteAsync(path, method, body, cancellationToken);
+            var response = await RouteAsync(path, method, body, cancellationToken);
+            if (!response.Result.Succeeded && response.Result.Message == ServerConnections.TargetChangedMessage)
+            {
+                return (409, response.Result, new { targetChanged = true });
+            }
+            return response;
         }
         catch (UserInputException exception)
         {
@@ -40,7 +45,7 @@ internal sealed class WebUiEndpoints
         }
     }
 
-    private async Task<(int, OperationResult, object?)> RouteAsync(
+    private async Task<(int Status, OperationResult Result, object? Data)> RouteAsync(
         string path,
         string method,
         JsonElement body,
@@ -175,7 +180,7 @@ internal sealed class WebUiEndpoints
 
             case "/api/query":
                 return Value(
-                    await _service.RunQueryAsync(BuildOptions(CommandKind.RunQuery, body), cancellationToken),
+                    await _service.RunQueryAsync(BuildQueryOptions(body), cancellationToken),
                     ResultPayloads.BuildQueryPayload);
 
             case "/api/users":
@@ -274,7 +279,7 @@ internal sealed class WebUiEndpoints
         var config = summary.Value;
         return Ok(summary, new
         {
-            config = ResultPayloads.BuildConfigPayload(config, _configPath),
+            config = ResultPayloads.BuildConfigPayload(config, _configPath, includeTargetRevision: true),
             trash = config.Trash.Select(ResultPayloads.BuildTrashPayload).ToList(),
             locked = false,
             unlocked = _encryptionPassword.HasValue,
@@ -357,7 +362,7 @@ internal sealed class WebUiEndpoints
             WebUiJson.GetString(body, "displayName") ?? string.Empty,
             RequireString(body, "serverName", "A server name is required."),
             WebUiJson.GetString(body, "provider"),
-            WebUiJson.GetInt(body, "port"),
+            WebUiJson.GetPort(body),
             WebUiJson.GetString(body, "adminDatabase"),
             RequireString(body, "adminUsername", "An admin username is required."),
             WebUiJson.GetString(body, "adminPassword"),
@@ -367,10 +372,28 @@ internal sealed class WebUiEndpoints
             WebUiJson.GetBool(body, "mySqlPooling"),
             WebUiJson.GetBool(body, "mySqlAllowPublicKeyRetrieval"),
             WebUiJson.GetString(body, "sqlServerTrustMode"),
-            WebUiJson.GetInt(body, "connectionTimeoutSeconds"),
-            WebUiJson.GetInt(body, "commandTimeoutSeconds"),
+            WebUiJson.GetRequiredIntOrNull(body, "connectionTimeoutSeconds"),
+            WebUiJson.GetRequiredIntOrNull(body, "commandTimeoutSeconds"),
             Password(),
-            cancellationToken);
+            cancellationToken,
+            expectedTargetRevision: WebUiJson.GetString(body, "targetRevision"));
+
+    // Queries must use the saved connection revision the editor displayed. Do
+    // not apply host, provider, or port overrides from a connection form.
+    private CommandOptions BuildQueryOptions(JsonElement body)
+        => new()
+        {
+            Command = CommandKind.RunQuery,
+            ConfigPath = _configPath,
+            ServerIdentifier = RequireString(body, "serverIdentifier", "Select a connection before running a query."),
+            ExpectedTargetRevision = RequireString(body, "targetRevision", "Refresh and confirm the query target."),
+            DatabaseName = RequireString(body, "databaseName", "Choose a query database."),
+            SessionAdminPassword = WebUiJson.GetString(body, "adminPassword"),
+            EncryptionPassword = Password(),
+            Query = WebUiJson.GetString(body, "query"),
+            MaxRows = WebUiJson.GetRequiredIntOrNull(body, "maxRows"),
+            NonInteractive = true
+        };
 
     private CommandOptions BuildOptions(CommandKind command, JsonElement body)
         => new()
@@ -378,10 +401,11 @@ internal sealed class WebUiEndpoints
             Command = command,
             ConfigPath = _configPath,
             ServerIdentifier = WebUiJson.GetString(body, "serverIdentifier"),
+            ExpectedTargetRevision = WebUiJson.GetString(body, "targetRevision"),
             DisplayName = WebUiJson.GetString(body, "displayName"),
             ServerName = WebUiJson.GetString(body, "serverName"),
             Provider = WebUiJson.GetString(body, "provider"),
-            Port = WebUiJson.GetInt(body, "port"),
+            Port = WebUiJson.GetPort(body),
             AdminDatabase = WebUiJson.GetString(body, "adminDatabase"),
             AdminUsername = WebUiJson.GetString(body, "adminUsername"),
             AdminPassword = command is CommandKind.AddServer or CommandKind.InitConfig ? WebUiJson.GetString(body, "adminPassword") : null,
@@ -392,8 +416,8 @@ internal sealed class WebUiEndpoints
             MySqlPooling = WebUiJson.GetBool(body, "mySqlPooling"),
             MySqlAllowPublicKeyRetrieval = WebUiJson.GetBool(body, "mySqlAllowPublicKeyRetrieval"),
             SqlServerTrustMode = WebUiJson.GetString(body, "sqlServerTrustMode"),
-            ConnectionTimeoutSeconds = WebUiJson.GetInt(body, "connectionTimeoutSeconds"),
-            CommandTimeoutSeconds = WebUiJson.GetInt(body, "commandTimeoutSeconds"),
+            ConnectionTimeoutSeconds = WebUiJson.GetRequiredIntOrNull(body, "connectionTimeoutSeconds"),
+            CommandTimeoutSeconds = WebUiJson.GetRequiredIntOrNull(body, "commandTimeoutSeconds"),
             DatabaseName = WebUiJson.GetString(body, "databaseName"),
             DatabaseNames = WebUiJson.GetStringList(body, "databaseNames"),
             UserName = WebUiJson.GetString(body, "userName"),
@@ -401,28 +425,15 @@ internal sealed class WebUiEndpoints
             DatabaseRoleAssignments = WebUiJson.GetRoleAssignments(body, "access"),
             NewUserPassword = WebUiJson.GetString(body, "newUserPassword"),
             EncryptionPassword = Password(),
-            Query = WebUiJson.GetString(body, "query"),
             MaxRows = WebUiJson.GetInt(body, "maxRows"),
             TrashId = WebUiJson.GetString(body, "trashId"),
             ThemeName = WebUiJson.GetString(body, "themeName"),
-            RemovalScope = ParseRemovalScope(WebUiJson.GetString(body, "removalScope")),
-            RemoveServerLogin = WebUiJson.GetBool(body, "removeServerLogin") ?? false,
+            RemovalScope = WebUiJson.GetRemovalScope(body),
 
             // The browser can never answer a console prompt, so every request must be complete
             // on arrival rather than falling back to interactive input.
             NonInteractive = true
         };
-
-    private static RemovalScope ParseRemovalScope(string? rawScope)
-        => string.IsNullOrWhiteSpace(rawScope)
-            ? RemovalScope.Both
-            : rawScope.Trim().ToLowerInvariant() switch
-            {
-                "database" => RemovalScope.Database,
-                "server" => RemovalScope.Server,
-                "both" => RemovalScope.Both,
-                _ => throw new UserInputException("Removal scope must be Database, Server, or Both.")
-            };
 
     private static string RequireString(JsonElement body, string name, string message)
         => WebUiJson.GetString(body, name) ?? throw new UserInputException(message);

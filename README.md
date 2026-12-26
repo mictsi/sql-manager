@@ -163,12 +163,13 @@ Config notes:
 - `selectedServerName` stores the selected connection identifier, not just the host name
 - `serverIdentifier` is a generated connection id used by selection and TUI workflows
 - `displayName` is the human-readable label shown in the UI
-- Top-level `timeouts` provide defaults; per-server timeout values override them
+- Blank timeout fields inherit the global `timeouts` settings for all providers. Set either timeout in seconds to override it for one connection
+- Database ports accept whole numbers from 1 to 65535. A blank port uses the provider default. On a CLI edit, omitting `--port` keeps the saved value and `--port=""` clears it
 - New SQL Server connections default to port `1433`, admin database `master`, and trust mode `false`
 - New PostgreSQL connections default to port `5432`, admin database `postgres`, SSL mode `prefer`, and pooling `true`
 - New MySQL/MariaDB connections default to port `3306`, admin database `mysql`, SSL mode `required`, pooling `true`, and `allowPublicKeyRetrieval` `false`
 - `versionHistory` metadata is generated for servers, databases, users, and trash entries even though it is omitted from the example above for brevity
-- The TUI trash bin stores deleted server, database, and user config entries so they can be restored later
+- The trash bin holds deleted connections, databases and users. If a restored connection's number is already taken, it gets a free number. Its permanent entry ID, version history and links to recoverable child records stay intact
 - Generic roles in config are provider-aware at execution time: SQL Server supports `db_owner`, `db_datareader`, and `db_datawriter`; PostgreSQL and MySQL/MariaDB support `db_owner` only
 
 ## CLI Commands
@@ -214,7 +215,8 @@ Compatibility notes:
 - `sql-manager --version` is supported in addition to `sql-manager version`
 - PowerShell-style compatibility is still supported, for example `--action CreateUser`
 - Many server-scoped commands can reuse the selected connection and stored admin credentials from config when those options are omitted
-- `--json` prints one result document per command and implies `--non-interactive`; `--quiet` keeps text output but prints only failures and data tables
+- `--json` or `--output json` prints one document and implies `--non-interactive`. Its `exitCode` matches the process status. Validation errors return 2. `help --json` includes `data.commands` and `data.notes`, and `version --json` includes `data.version`. Interactive launch modes reject JSON output
+- `--quiet` keeps text output but prints only failures and data tables
 - Slash-prefixed switches such as `/json` are accepted on Windows only, so absolute POSIX paths work as option values on Linux and macOS
 
 ## Examples
@@ -255,7 +257,7 @@ Sync the selected server into config:
 .\sql-manager.exe sync-server --admin-password "Secret123!"
 ```
 
-Sync merges rather than rebuilds. Databases and users the server reports are updated in place, keeping their entry ids, version history, and the passwords the config is holding for them. Newly seen ones are added. Anything the server no longer reports is moved to the trash bin rather than dropped, because the config is the only place a user's password is written down; the result says how many entries moved.
+Sync keeps the active connection selected, even when you sync another connection by ID. Databases and users the server reports are updated in place, keeping their entry ids, version history, and the passwords the config is holding for them. Newly seen ones are added. Anything the server no longer reports is moved to the trash bin rather than dropped, because the config is the only place a user's password is written down; the result says how many entries moved.
 
 Create a database:
 
@@ -268,6 +270,18 @@ Create a SQL Server user with generated password and two roles:
 ```powershell
 .\sql-manager.exe create-user --server-name sql01.contoso.local --admin-username sa --admin-password "Secret123!" --database-name LabDB --user-name LabDBUser --roles db_owner,db_datareader
 ```
+
+### Removing access safely
+
+Starting with 3.1.0, `remove-user` defaults to **Database** and requires at least one database name. Repeat `--database-name` for several databases. This example keeps the login and its access to other databases.
+
+```bash
+sql-manager remove-user --user-name LabDBUser --database-name LabDB
+```
+
+**To remove the login and all its database access**, explicitly pass `--removal-scope Server`. The legacy `Both` scope and the standalone `--remove-server-login` flag have the same effect. A database list cannot limit a server-wide removal. Contradictory flags and repeated scope or login switches are rejected before execution.
+
+### Other account operations
 
 Remove a role from a user:
 
@@ -375,6 +389,8 @@ How would you like to run sql-manager?
 
 Pick one with the arrow keys and Enter. To skip the question, start a front end directly with `sql-manager -term` or `sql-manager -ui`. When input is redirected there is nobody to answer, so the terminal UI starts as it always has.
 
+The main menu and dialogs fit an 80 × 24 terminal. Use Tab to move through fields and action buttons, Enter to activate a button, and Esc to go back.
+
 Current TUI areas include:
 
 - Server management: select active server, add, edit, or remove a connection, sync configuration, and show or manage databases
@@ -411,10 +427,10 @@ Options:
 
 Panels mirror the TUI: **Connections** (select, add, edit, remove, sync, test, history), **Databases** (list, sizes, tables, active sessions, create, remove), **Users** (show, create, set access, roles, test login, remove, update password), **Query** (Ctrl+Enter runs the statement), **Activity** (what this page has run), and **Config** (unlock/lock, save, theme, encryption, trash bin).
 
-A context bar sits under the tabs and holds the choice every panel works against:
+The connection and database stay visible as you scroll. On smaller screens, open **Session** to see the config path, connection status, admin password override, refresh and shutdown controls.
 
 - **Connection** lists the configured connections. Picking one selects it in the config, exactly as the **Select** button on the Connections tab does
-- **Database** offers the databases of that connection and accepts a name you type. The list comes from the server, falling back to the databases already recorded in the config; **Reload databases** re-reads it from the server
+- **Database** accepts a typed name. **Reload databases** replaces the saved suggestions with a live listing. Names outside the latest listing are marked unverified. Dropping the selected database clears the selection and refreshes the list
 - The summary beside them, and a line on the Databases, Users, and Query panels, names the connection, provider, host, admin user, and database in play, so a result is never read against the wrong server
 
 Users, List tables, Query, and every database field in an action form inherit that choice, so a database is named once rather than retyped on each panel. A query with no database chosen runs against the connection's admin database, which the Query panel says outright. The chosen database is per connection and lives in the browser tab, not the config.
@@ -452,11 +468,15 @@ The **Scope** on the remove-user form decides how far the removal reaches:
 - **Database** removes the user only from the databases listed on the form
 - **Server** drops the login itself, which reaches every database on that connection whatever the list says. The API also accepts `Both`, which does the same thing as `Server`
 
-The form opens on **Database**, and a **Remove** button on a user row opens it scoped to that row's database. Choosing **Server** or checking **Also remove the server login** asks for confirmation before removing the user from every database and dropping the login. Dropping a database also asks for confirmation.
+The form opens on **Database**. A row’s **Remove** button fills in that database. Check the user and scope in the confirmation before proceeding.
+
+**Create user**, **Set access**, **Add role** and **Remove role** offer the roles the provider supports. Review the grants and potential revocations in the preview. In **Set access**, clearing every role on a database removes access to it after confirmation. Use the minus button to leave that database out of the change.
 
 ### Working with results
 
-Every result table carries the same tools: a filter box, click-to-sort headers (numeric where the column is numeric), **Copy CSV**, **Download CSV**, and a line saying how many rows are shown, how long the call took, and whether the row limit truncated it.
+Click a column header or focus it and press Enter or Space to sort. Press it again to reverse the order. The grid shows the row count, elapsed time and any truncation. Use **Has SQL NULL** to find rows containing a null. Text search for `NULL` matches the literal text.
+
+**Copy CSV**, **Download CSV** and **Download JSON** use the filtered rows in their current order. CSV writes SQL null as `\N` and an empty string as an empty field. Text consisting of one or more backslashes followed by a single uppercase `N` gains one leading backslash. For lossless nulls and arrays, use the JSON file with its `columns` and `rows` arrays.
 
 Results are also where the work happens:
 
@@ -471,7 +491,8 @@ Results are also where the work happens:
 - **Ctrl+Up** and **Ctrl+Down** walk the history, which also sits in a dropdown. The last 25 statements are kept in the browser tab; a statement that was refused is not among them
 - **Confirm writes and drops** (on by default) asks before anything that writes, and says outright when an `UPDATE` or `DELETE` has no `WHERE` clause
 - **Read-only** refuses anything but a `SELECT`-shaped statement, rather than trusting the confirmation
-- **Cancel** stops a running statement. The server answers a cancel while the query still holds the request lock, so it does not wait in line behind it
+- The editor keeps a separate draft for each connection until the page reloads. Each submission includes the displayed database and connection revision. If another client edits the target, execution stops and the page refreshes. Confirm the new target before rerunning
+- **Queued** means the query is waiting for another operation. **Running** means it has started. **Cancel** targets only that tab’s submitted query, including while queued
 
 ### Seeing what is happening
 

@@ -513,6 +513,141 @@ public sealed class SqlManagerServiceOperationTests
         Assert.Contains(config.Servers[0].Databases, db => db.DatabaseName == "LabDB");
     }
 
+    [Theory]
+    [InlineData("""{"userName":"lab_reader","databaseName":"LabDB"}""", true)]
+    [InlineData("""{"userName":"lab_reader","databaseName":"LabDB","removeServerLogin":false}""", true)]
+    [InlineData("""{"userName":"lab_reader"}""", false)]
+    [InlineData("""{"userName":"lab_reader","removalScope":"Server","removeServerLogin":false}""", false)]
+    [InlineData("""{"userName":"lab_reader","removalScope":"Server","removeServerLogin":"invalid"}""", false)]
+    public async Task WebRemovalDefaultsToNamedDatabasesAndRejectsConflicts(string body, bool valid)
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        using var secret = new ProtectedSessionSecret();
+        var endpoints = new WebUiEndpoints(fixture.Service, fixture.ConfigPath, secret);
+        var (_, result, _) = await endpoints.DispatchAsync("/api/users/remove", "POST", body, TestContext.Current.CancellationToken);
+
+        Assert.Equal(valid, result.Succeeded);
+        if (valid)
+        {
+            var command = Assert.Single(fixture.Gateway.NonQueries);
+            Assert.Equal("LabDB", command.Database);
+            Assert.Contains("DROP USER [lab_reader]", command.Query);
+        }
+        else
+        {
+            Assert.Empty(fixture.Gateway.NonQueries);
+        }
+    }
+
+    [Fact]
+    public async Task SyncingAnotherConnectionPreservesTheSelection()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync(config => config.Servers.Add(new ServerConfig
+        {
+            ServerName = "another", ServerIdentifier = "2", AdminUsername = "admin", AdminPassword = "test"
+        }));
+        fixture.Gateway.DatabaseNames = ["NewDB"];
+        var result = await fixture.Service.SyncServerAsync(
+            fixture.Options(CommandKind.SyncServer, options => options.ServerIdentifier = "2"), TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Message);
+        var stored = await fixture.LoadAsync();
+        Assert.Equal("1", stored.SelectedServerName);
+        Assert.Equal("NewDB", Assert.Single(stored.Servers[1].Databases).DatabaseName);
+        Assert.Null(stored.Servers[1].ConnectionTimeoutSeconds);
+        Assert.Null(stored.Servers[1].CommandTimeoutSeconds);
+        Assert.Equal("LabDB", Assert.Single(stored.Servers[0].Databases).DatabaseName);
+    }
+
+    [Fact]
+    public async Task RestoringUnderANewNumberPreservesChildTrashAndSelection()
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        var originalId = (await fixture.LoadAsync()).Servers[0].EntryId;
+        Assert.True((await fixture.Service.SyncServerAsync(fixture.Options(CommandKind.SyncServer), token)).Succeeded);
+        Assert.True((await fixture.Service.RemoveServerAsync(
+            fixture.Options(CommandKind.RemoveServer, options => options.ServerIdentifier = "1"), token)).Succeeded);
+        var removed = (await fixture.LoadAsync()).Trash;
+        Assert.True((await fixture.Service.AddServerAsync(
+            fixture.Options(CommandKind.AddServer, options => options.ServerName = "replacement"), token)).Succeeded);
+
+        foreach (var type in new[] { "server", "database" })
+        {
+            var entry = Assert.Single(removed, item => item.EntryType == type);
+            var result = await fixture.Service.RestoreTrashItemAsync(fixture.ConfigPath, entry.TrashId, null, token);
+            Assert.True(result.Succeeded, result.Message);
+        }
+
+        var restored = await fixture.LoadAsync();
+        Assert.Equal("1", restored.SelectedServerName);
+        Assert.Empty(restored.Servers[0].Databases);
+        Assert.Equal(originalId, restored.Servers[1].EntryId);
+        Assert.Equal("2", restored.Servers[1].ServerIdentifier);
+        Assert.Equal("LabDB", Assert.Single(restored.Servers[1].Databases).DatabaseName);
+        Assert.Empty(restored.Trash);
+    }
+
+    [Theory]
+    [InlineData("entry")]
+    [InlineData("version")]
+    [InlineData("database")]
+    [InlineData("host")]
+    public async Task StaleQueryTargetFailsBeforeDispatch(string change)
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        using var secret = new ProtectedSessionSecret();
+        var endpoints = new WebUiEndpoints(fixture.Service, fixture.ConfigPath, secret);
+        var (_, _, data) = await endpoints.DispatchAsync("/api/state", "POST", "{}", token);
+        var state = System.Text.Json.JsonSerializer.SerializeToElement(data);
+        var revision = state.GetProperty("config").GetProperty("servers")[0].GetProperty("targetRevision").GetString();
+        var request = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            serverIdentifier = "1", targetRevision = revision, databaseName = "master", query = "SELECT 1"
+        });
+        var (ok, _, _) = await endpoints.DispatchAsync("/api/query", "POST", request, token);
+        Assert.Equal(200, ok);
+        Assert.Equal("master", Assert.Single(fixture.Gateway.ResultSetQueries).Database);
+
+        var config = await fixture.LoadAsync();
+        var server = config.Servers[0];
+        switch (change)
+        {
+            case "entry": server.EntryId = Guid.NewGuid().ToString("N"); break;
+            case "version": server.VersionHistory.Add(new EntryVersion { VersionNumber = 100 }); break;
+            case "database": server.AdminDatabase = "other"; break;
+            case "host": server.ServerName = "newhost"; break;
+        }
+        await new ConfigStore().SaveAsync(fixture.ConfigPath, config, token);
+        var (status, result, _) = await endpoints.DispatchAsync("/api/query", "POST", request, token);
+        Assert.Equal(409, status);
+        Assert.False(result.Succeeded);
+        Assert.Single(fixture.Gateway.ResultSetQueries);
+    }
+
+    [Theory]
+    [InlineData("70000")]
+    [InlineData("0")]
+    [InlineData("1.5")]
+    [InlineData("2147483648")]
+    [InlineData("\"invalid\"")]
+    public async Task WebPortValidationDoesNotWriteInvalidEdits(string value)
+    {
+        await using var fixture = await ConfigFixture.CreateAsync();
+        using var secret = new ProtectedSessionSecret();
+        var endpoints = new WebUiEndpoints(fixture.Service, fixture.ConfigPath, secret);
+        var token = TestContext.Current.CancellationToken;
+        var before = await File.ReadAllBytesAsync(fixture.ConfigPath, token);
+        var body = $$"""{"serverIdentifier":"1","serverName":"other","adminUsername":"sa","port":{{value}}}""";
+        foreach (var path in new[] { "/api/servers/add", "/api/servers/update" })
+        {
+            var (status, _, _) = await endpoints.DispatchAsync(path, "POST", body, token);
+            Assert.Equal(400, status);
+        }
+        Assert.Equal(before, await File.ReadAllBytesAsync(fixture.ConfigPath, token));
+    }
+
     [Fact]
     public async Task RemoveServerLogin_RemovesSqlServerDatabasePrincipalsBeforeDroppingTheLogin()
     {

@@ -64,6 +64,16 @@ internal static class WebUiJson
         return string.IsNullOrWhiteSpace(value) ? null : value;
     }
 
+    public static int? GetPort(JsonElement body)
+    {
+        if (TryGetProperty(body, "port", out var value) && value.ValueKind == JsonValueKind.String)
+        {
+            return SqlProviders.ParsePort(value.GetString());
+        }
+
+        return SqlProviders.ValidatePort(GetRequiredIntOrNull(body, "port"));
+    }
+
     public static int? GetInt(JsonElement body, string name)
     {
         if (!TryGetProperty(body, name, out var property))
@@ -99,6 +109,17 @@ internal static class WebUiJson
 
         return GetInt(body, name)
             ?? throw new UserInputException($"'{name}' must be a whole number.");
+    }
+
+    public static RemovalScope GetRemovalScope(JsonElement body)
+    {
+        var removeLogin = GetBool(body, "removeServerLogin");
+        if (!removeLogin.HasValue && TryGetProperty(body, "removeServerLogin", out _))
+        {
+            throw new UserInputException("removeServerLogin must be true or false.");
+        }
+
+        return CommandLineParser.ParseRemovalScope(GetString(body, "removalScope"), removeLogin);
     }
 
     public static bool? GetBool(JsonElement body, string name)

@@ -27,11 +27,10 @@ internal sealed class WebUiServer : IDisposable
     private readonly TerminalUi _ui;
     private readonly WebUiLaunchOptions _options;
     private readonly ProtectedSessionSecret _encryptionPassword = new();
-    private readonly SemaphoreSlim _requestLock = new(1, 1);
+    private readonly WebUiRequestQueue _requests = new();
     private readonly byte[] _tokenBytes;
     private readonly string _token;
     private HttpListener? _listener;
-    private CancellationTokenSource? _runningOperation;
     private bool _disposed;
 
     public WebUiServer(SqlManagerService service, TerminalUi ui, WebUiLaunchOptions options)
@@ -106,7 +105,7 @@ internal sealed class WebUiServer : IDisposable
                 }
 
                 // Accepted concurrently so /api/cancel can be heard while a long query is
-                // still running. The config work itself stays serialized by _requestLock,
+                // still running. The request queue serializes config work
                 // because every endpoint reads or writes the same file.
                 _ = HandleRequestSafelyAsync(context, cancellationToken);
             }
@@ -232,55 +231,50 @@ internal sealed class WebUiServer : IDisposable
             return;
         }
 
-        // Answered before the request lock, because the operation being cancelled is holding it.
-        if (string.Equals(path, "/api/cancel", StringComparison.Ordinal))
+        // Status and cancellation must bypass the lock held by the executing query.
+        var queryId = Guid.Empty;
+        if (path is "/api/query" or "/api/query/status" or "/api/cancel")
         {
-            var cancelled = TryCancelRunningOperation();
-            await WriteJsonAsync(
-                context,
-                200,
-                OperationResult.Success(cancelled
-                    ? "Cancelling the running operation."
-                    : "Nothing is running."),
-                new { cancelled });
-            return;
+            if (!Guid.TryParse(request.Headers["X-Query-Id"], out queryId) || queryId == Guid.Empty)
+            {
+                await WriteJsonAsync(context, 400, OperationResult.Failure("A query ID is required.", 2), null);
+                return;
+            }
+
+            if (path == "/api/cancel")
+            {
+                var cancelled = _requests.TryCancel(queryId);
+                await WriteJsonAsync(context, 200,
+                    OperationResult.Success(cancelled ? "Cancelling this query." : "Query is no longer active."),
+                    new { cancelled });
+                return;
+            }
+
+            if (path == "/api/query/status")
+            {
+                var state = _requests.GetStatus(queryId);
+                await WriteJsonAsync(context, 200, OperationResult.Success(state), new { state });
+                return;
+            }
         }
 
         var body = await ReadBodyAsync(request);
-
-        await _requestLock.WaitAsync(cancellationToken);
-        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        Volatile.Write(ref _runningOperation, operation);
         try
         {
-            var endpoints = new WebUiEndpoints(_service, _options.ConfigPath, _encryptionPassword);
-            var (status, result, data) = await endpoints.DispatchAsync(path, request.HttpMethod, body, operation.Token);
-            await WriteJsonAsync(context, status, result, data);
+            var accepted = await _requests.TryRunAsync(queryId, async token =>
+            {
+                var endpoints = new WebUiEndpoints(_service, _options.ConfigPath, _encryptionPassword);
+                var (status, result, data) = await endpoints.DispatchAsync(path, request.HttpMethod, body, token);
+                await WriteJsonAsync(context, status, result, data);
+            }, cancellationToken);
+            if (!accepted)
+            {
+                await WriteJsonAsync(context, 409, OperationResult.Failure("Query ID already active.", 2), null);
+            }
         }
-        finally
+        catch (OperationCanceledException) when (path == "/api/query")
         {
-            Interlocked.CompareExchange(ref _runningOperation, null, operation);
-            _requestLock.Release();
-        }
-    }
-
-    private bool TryCancelRunningOperation()
-    {
-        var operation = Volatile.Read(ref _runningOperation);
-        if (operation is null)
-        {
-            return false;
-        }
-
-        try
-        {
-            operation.Cancel();
-            return true;
-        }
-        catch (ObjectDisposedException)
-        {
-            // The operation finished on its own between the read and the cancel.
-            return false;
+            await WriteJsonAsync(context, 503, OperationResult.Failure("The query was cancelled.", 130), null);
         }
     }
 
@@ -382,7 +376,7 @@ internal sealed class WebUiServer : IDisposable
         }
 
         _encryptionPassword.Dispose();
-        _requestLock.Dispose();
+        _requests.Dispose();
         _disposed = true;
     }
 }

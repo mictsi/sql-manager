@@ -120,11 +120,24 @@ internal sealed class TerminalGuiRunner
         }
     }
 
+    private Dialog CreateDialog(string title, int width, int height)
+    {
+        var screen = RequireApp().Screen;
+        return new Dialog
+        {
+            Title = title,
+            Width = Math.Min(width, screen.Width),
+            Height = Math.Min(height, screen.Height),
+            TabStop = TabBehavior.TabGroup
+        };
+    }
+
     private void BuildMainWindow(Window window)
     {
-        const int activeServerY = 2;
-        const int instructionsY = activeServerY + 2;
-        const int mainColumnsTopY = instructionsY + 2;
+        var compact = RequireApp().Screen.Height < 35;
+        var activeServerY = compact ? 1 : 2;
+        var instructionsY = activeServerY + (compact ? 1 : 2);
+        var mainColumnsTopY = instructionsY + 2;
 
         var menuBar = BuildMenuBar();
         _mainMenuBar = menuBar;
@@ -149,7 +162,7 @@ internal sealed class TerminalGuiRunner
             X = 1,
             Y = instructionsY,
             Width = Dim.Fill(1),
-            Text = "Use Up/Down within a column, Left/Right across columns, Tab to cycle, and Enter to run the selected action."
+            Text = "Arrow keys move between actions. Tab cycles. Enter runs the selected action."
         };
 
         _initialMainButton = null;
@@ -231,6 +244,8 @@ internal sealed class TerminalGuiRunner
 
     private List<Button> AddMenuColumn(Window window, int columnIndex, string title, Pos x, int topY, Dim width, IReadOnlyList<(string Title, Action Action)> actions)
     {
+        var screen = RequireApp().Screen;
+        var compact = screen.Height < 35;
         var headingText = title.ToUpperInvariant();
         var headingBorder = $"+{new string('-', headingText.Length + 2)}+";
         var headingBody = $"| {headingText} |";
@@ -270,12 +285,22 @@ internal sealed class TerminalGuiRunner
             var button = new Button
             {
                 X = x,
-                Y = previous is null ? topY + 4 : Pos.Bottom(previous) + 1,
+                Y = compact ? topY + 3 + rowIndex * 2
+                    : previous is null ? topY + 4 : Pos.Bottom(previous) + 1,
                 Width = width,
-                Text = actionTitle,
+                Text = screen.Width < 102 ? actionTitle switch
+                {
+                    "Select Active Server" => "Select Server",
+                    "Sync Server Configuration" => "Sync Server",
+                    _ => actionTitle
+                } : actionTitle,
                 CanFocus = true,
                 TabStop = TabBehavior.TabStop
             };
+            if (compact)
+            {
+                button.ShadowStyle = ShadowStyles.None;
+            }
             button.Accepting += (_, args) =>
             {
                 args.Handled = true;
@@ -467,13 +492,7 @@ internal sealed class TerminalGuiRunner
         ConfigureSelectableReadOnlyField(repoUrlField);
         var copyButton = new Button { Text = "Copy URL (Ctrl+C)" };
         var closeButton = new Button { Text = "Close (Esc)" };
-        var dialog = new Dialog
-        {
-            Title = "About SQL Manager",
-            Width = 96,
-            Height = 24,
-            TabStop = TabBehavior.TabGroup
-        };
+        var dialog = CreateDialog("About SQL Manager", 96, 24);
         ApplyTheme(dialog, TerminalThemeSurface.Dialog);
         var textView = CreateSelectableReadOnlyTextView(BuildAboutSummaryText(), wordWrap: true);
         textView.X = 1;
@@ -877,10 +896,15 @@ internal sealed class TerminalGuiRunner
 
     private void ShowServerEditorDialog(ServerConfig? existingServer)
     {
-        var serverEditorFieldX = GetFormFieldX("Connection Identifier:");
-        const int serverEditorFieldWidth = 55;
-        const int serverEditorValueWidth = 28;
-        var serverEditorChooserX = serverEditorFieldX + serverEditorValueWidth + 2;
+        var screen = RequireApp().Screen;
+        var compact = screen.Height < 36;
+        var narrow = screen.Width < 92;
+        int Row(int regularY) => compact ? (regularY + 1) / 2 : regularY;
+
+        var serverEditorFieldX = GetFormFieldX(BuildServerEditorAdminDatabaseLabel(SqlProviders.PostgreSql));
+        var serverEditorFieldWidth = Dim.Fill(2);
+        var serverEditorValueWidth = Math.Min(28, Math.Max(12, screen.Width - serverEditorFieldX - 18));
+        var serverEditorChooserX = serverEditorFieldX + serverEditorValueWidth + 1;
 
         var isEdit = existingServer is not null;
         var selectedProvider = SqlProviders.Normalize(existingServer?.Provider);
@@ -895,12 +919,8 @@ internal sealed class TerminalGuiRunner
             : existingServer!.AdminDatabase);
         var adminUserField = CreateTextField(existingServer?.AdminUsername);
         var adminPasswordField = CreateSecretField(existingServer?.AdminPassword);
-        var connectionTimeoutField = CreateTextField(
-            existingServer?.ConnectionTimeoutSeconds?.ToString()
-            ?? SqlTimeoutConfig.DefaultConnectionTimeoutSeconds.ToString());
-        var commandTimeoutField = CreateTextField(
-            existingServer?.CommandTimeoutSeconds?.ToString()
-            ?? SqlTimeoutConfig.DefaultCommandTimeoutSeconds.ToString());
+        var connectionTimeoutField = CreateTextField(existingServer?.ConnectionTimeoutSeconds?.ToString());
+        var commandTimeoutField = CreateTextField(existingServer?.CommandTimeoutSeconds?.ToString());
         var selectedPostgreSqlSslMode = isEdit
             ? PostgreSqlSslModes.GetEffective(existingServer?.PostgreSqlSslMode)
             : PostgreSqlSslModes.GetDefaultForNewServers();
@@ -922,7 +942,7 @@ internal sealed class TerminalGuiRunner
         var poolingCheckBox = new CheckBox
         {
             X = DialogLabelX,
-            Y = 23,
+            Y = Row(23),
             Width = Dim.Fill(2),
             Text = "Enable connection pooling",
             Value = selectedProvider == SqlProviders.PostgreSql
@@ -935,7 +955,7 @@ internal sealed class TerminalGuiRunner
         var allowPublicKeyRetrievalCheckBox = new CheckBox
         {
             X = DialogLabelX,
-            Y = 25,
+            Y = Row(25),
             Width = Dim.Fill(2),
             Text = "Allow public key retrieval for non-TLS local auth",
             Value = selectedMySqlAllowPublicKeyRetrieval
@@ -943,96 +963,92 @@ internal sealed class TerminalGuiRunner
                 : CheckState.UnChecked,
             TabStop = TabBehavior.TabStop
         };
-        var identifierLabel = CreateFormLabel(1, "Connection Identifier:");
-        var displayNameLabel = CreateFormLabel(3, "Display Name:");
-        var serverLabel = CreateFormLabel(5);
-        var providerLabel = CreateFormLabel(7, "Server Type:");
-        var providerValueLabel = new Label { X = serverEditorFieldX, Y = 7, Width = serverEditorValueWidth };
+        var identifierLabel = CreateFormLabel(Row(1), "Connection Identifier:");
+        var displayNameLabel = CreateFormLabel(Row(3), "Display Name:");
+        var serverLabel = CreateFormLabel(Row(5));
+        var providerLabel = CreateFormLabel(Row(7), "Server Type:");
+        var providerValueLabel = new Label { X = serverEditorFieldX, Y = Row(7), Width = serverEditorValueWidth };
         var changeProviderButton = new Button
         {
             X = serverEditorChooserX,
-            Y = 7,
+            Y = Row(7),
             Width = 11,
             Text = "Choose",
             TabStop = TabBehavior.TabStop
         };
-        var portLabel = CreateFormLabel(9);
-        var adminDatabaseLabel = CreateFormLabel(11);
-        var adminUserLabel = CreateFormLabel(13);
-        var securityModeLabel = CreateFormLabel(17);
-        var securityModeValueLabel = new Label { X = serverEditorFieldX, Y = 17, Width = serverEditorValueWidth };
+        var portLabel = CreateFormLabel(Row(9));
+        var adminDatabaseLabel = CreateFormLabel(Row(11));
+        var adminUserLabel = CreateFormLabel(Row(13));
+        var securityModeLabel = CreateFormLabel(Row(17));
+        var securityModeValueLabel = new Label { X = serverEditorFieldX, Y = Row(17), Width = serverEditorValueWidth };
         var changeSecurityModeButton = new Button
         {
             X = serverEditorChooserX,
-            Y = 17,
+            Y = Row(17),
             Width = 11,
             Text = "Choose",
             TabStop = TabBehavior.TabStop
         };
-        var connectionTimeoutLabel = CreateFormLabel(19);
-        var commandTimeoutLabel = CreateFormLabel(21);
+        var connectionTimeoutLabel = CreateFormLabel(Row(19));
+        var commandTimeoutLabel = CreateFormLabel(Row(21));
         var providerHintLabel = new Label
         {
             X = DialogLabelX,
-            Y = 27,
+            Y = Row(27),
             Width = Dim.Fill(2),
             Height = 3
         };
 
         var saveButton = new Button { Text = isEdit ? "Save" : "Add" };
-        var testConnectionButton = new Button { Text = "Test Connection" };
+        var testConnectionButton = new Button { Text = narrow ? "Test" : "Test Connection" };
         var showPasswordButton = new Button { Text = "Show Password" };
-        var versionHistoryButton = new Button { Text = "See Version History" };
+        var versionHistoryButton = new Button { Text = narrow ? "History" : "See Version History" };
         var backButton = new Button { Text = "Back" };
-        var dialog = new Dialog
-        {
-            Title = isEdit ? $"Edit Server: {ServerConnections.GetSelectionDisplay(existingServer!)}" : "Add Server",
-            Width = 104,
-            Height = 34,
-            TabStop = TabBehavior.TabGroup
-        };
+        var dialog = CreateDialog(isEdit ? $"Edit Server: {ServerConnections.GetSelectionDisplay(existingServer!)}" : "Add Server", 104, 36);
         ApplyTheme(dialog, TerminalThemeSurface.Dialog);
 
         identifierField.X = serverEditorFieldX;
         identifierField.Width = serverEditorFieldWidth;
-        identifierField.Y = 1;
+        identifierField.Y = Row(1);
         ConfigureSelectableReadOnlyField(identifierField);
         displayNameField.X = serverEditorFieldX;
         displayNameField.Width = serverEditorFieldWidth;
-        displayNameField.Y = 3;
+        displayNameField.Y = Row(3);
         serverField.X = serverEditorFieldX;
         serverField.Width = serverEditorFieldWidth;
-        serverField.Y = 5;
+        serverField.Y = Row(5);
         providerValueLabel.X = serverEditorFieldX;
         providerValueLabel.Width = serverEditorValueWidth;
         changeProviderButton.X = serverEditorChooserX;
         portField.X = serverEditorFieldX;
         portField.Width = serverEditorFieldWidth;
-        portField.Y = 9;
+        portField.Y = Row(9);
         adminDatabaseField.X = serverEditorFieldX;
         adminDatabaseField.Width = serverEditorFieldWidth;
-        adminDatabaseField.Y = 11;
+        adminDatabaseField.Y = Row(11);
         adminUserField.X = serverEditorFieldX;
         adminUserField.Width = serverEditorFieldWidth;
-        adminUserField.Y = 13;
+        adminUserField.Y = Row(13);
         adminPasswordField.X = serverEditorFieldX;
         adminPasswordField.Width = serverEditorFieldWidth;
-        adminPasswordField.Y = 15;
+        adminPasswordField.Y = Row(15);
         securityModeValueLabel.X = serverEditorFieldX;
         securityModeValueLabel.Width = serverEditorValueWidth;
         changeSecurityModeButton.X = serverEditorChooserX;
         connectionTimeoutField.X = serverEditorFieldX;
         connectionTimeoutField.Width = serverEditorFieldWidth;
-        connectionTimeoutField.Y = 19;
+        connectionTimeoutField.Y = Row(19);
         commandTimeoutField.X = serverEditorFieldX;
         commandTimeoutField.Width = serverEditorFieldWidth;
-        commandTimeoutField.Y = 21;
+        commandTimeoutField.Y = Row(21);
         poolingCheckBox.X = DialogLabelX;
-        poolingCheckBox.Y = 23;
+        poolingCheckBox.Y = Row(23);
         allowPublicKeyRetrievalCheckBox.X = DialogLabelX;
-        allowPublicKeyRetrievalCheckBox.Y = 25;
+        allowPublicKeyRetrievalCheckBox.Y = Row(25);
 
-        var adminPasswordLabel = CreateFormLabel(15, "Admin Password:");
+        var adminPasswordLabel = CreateFormLabel(Row(15), "Admin Password:");
+        var defaultsLabel = CreateFormLabel(26,
+            $"Blank timeouts use {_config.Timeouts.ConnectionTimeoutSeconds}s for connections and {_config.Timeouts.CommandTimeoutSeconds}s for commands.");
         dialog.Add(
             identifierLabel,
             identifierField,
@@ -1060,7 +1076,17 @@ internal sealed class TerminalGuiRunner
             commandTimeoutField,
             poolingCheckBox,
             allowPublicKeyRetrievalCheckBox,
+            defaultsLabel,
             providerHintLabel);
+        if (compact)
+        {
+            // Keep the entire editor and action row visible at 80 x 24.
+            changeProviderButton.ShadowStyle = ShadowStyles.None;
+            changeSecurityModeButton.ShadowStyle = ShadowStyles.None;
+            defaultsLabel.Y = 14;
+            providerHintLabel.Y = 15;
+            providerHintLabel.Height = 4;
+        }
         NormalizeBodyTabOrder(dialog);
         dialog.Buttons = isEdit
             ? [saveButton, testConnectionButton, showPasswordButton, versionHistoryButton, backButton]
@@ -1080,6 +1106,8 @@ internal sealed class TerminalGuiRunner
                 ServerName = GetRequiredText(serverField, "Server name is required."),
                 Provider = provider,
                 Port = ParseOptionalPort(portField),
+                ConnectionTimeoutSeconds = ParseOptionalPositiveInteger(connectionTimeoutField, "Connection timeout must be a positive integer."),
+                CommandTimeoutSeconds = ParseOptionalPositiveInteger(commandTimeoutField, "Command timeout must be a positive integer."),
                 AdminDatabase = GetText(adminDatabaseField),
                 AdminUsername = adminUser,
                 AdminPassword = requirePassword
@@ -1091,16 +1119,12 @@ internal sealed class TerminalGuiRunner
             {
                 command.PostgreSqlSslMode = selectedPostgreSqlSslMode;
                 command.PostgreSqlPooling = poolingCheckBox.Value == CheckState.Checked;
-                command.ConnectionTimeoutSeconds = ParseOptionalPositiveInteger(connectionTimeoutField, "Connection timeout must be a positive integer.");
-                command.CommandTimeoutSeconds = ParseOptionalPositiveInteger(commandTimeoutField, "Command timeout must be a positive integer.");
             }
             else if (provider == SqlProviders.MySql)
             {
                 command.MySqlSslMode = selectedMySqlSslMode;
                 command.MySqlPooling = poolingCheckBox.Value == CheckState.Checked;
                 command.MySqlAllowPublicKeyRetrieval = allowPublicKeyRetrievalCheckBox.Value == CheckState.Checked;
-                command.ConnectionTimeoutSeconds = ParseOptionalPositiveInteger(connectionTimeoutField, "Connection timeout must be a positive integer.");
-                command.CommandTimeoutSeconds = ParseOptionalPositiveInteger(commandTimeoutField, "Command timeout must be a positive integer.");
             }
             else
             {
@@ -1141,12 +1165,8 @@ internal sealed class TerminalGuiRunner
                     ? MySqlSslModes.GetPickerDisplayName(selectedMySqlSslMode)
                     : SqlServerTrustModes.GetPickerDisplayName(selectedSqlServerTrustMode);
             var showAdvancedOptions = selectedProvider is SqlProviders.PostgreSql or SqlProviders.MySql;
-            connectionTimeoutLabel.Text = "Connection Timeout:";
-            commandTimeoutLabel.Text = "Command Timeout:";
-            connectionTimeoutLabel.Visible = showAdvancedOptions;
-            connectionTimeoutField.Visible = showAdvancedOptions;
-            commandTimeoutLabel.Visible = showAdvancedOptions;
-            commandTimeoutField.Visible = showAdvancedOptions;
+            connectionTimeoutLabel.Text = "Connection Timeout (seconds):";
+            commandTimeoutLabel.Text = "Command Timeout (seconds):";
             poolingCheckBox.Visible = showAdvancedOptions;
             poolingCheckBox.Text = selectedProvider == SqlProviders.MySql
                 ? "Enable MySQL / MariaDB pooling"
@@ -1666,13 +1686,7 @@ internal sealed class TerminalGuiRunner
         var editor = CreateEditableTextView();
         var runButton = new Button { Text = "Run (Ctrl+R)", IsDefault = true };
         var closeButton = new Button { Text = "Close" };
-        var dialog = new Dialog
-        {
-            Title = $"Query Console - {ServerConnections.GetSelectionDisplay(server)}",
-            Width = 100,
-            Height = 26,
-            TabStop = TabBehavior.TabGroup
-        };
+        var dialog = CreateDialog($"Query Console - {ServerConnections.GetSelectionDisplay(server)}", 100, 26);
         ApplyTheme(dialog, TerminalThemeSurface.Dialog);
 
         dialog.Add(new Label { X = 1, Y = 0, Text = $"Host: {server.ServerName} | Provider: {SqlProviders.GetDisplayName(server.Provider)}" });
@@ -1704,7 +1718,8 @@ internal sealed class TerminalGuiRunner
                     EncryptionPassword = GetConfigEncryptionPassword(),
                     ServerIdentifier = ServerConnections.GetIdentifier(server),
                     ServerName = server.ServerName,
-                    DatabaseName = string.IsNullOrWhiteSpace(databaseName) ? null : databaseName,
+                    ExpectedTargetRevision = ServerConnections.GetTargetRevision(server),
+                    DatabaseName = string.IsNullOrWhiteSpace(databaseName) ? server.AdminDatabase : databaseName,
                     Query = query
                 }, _cancellationToken),
                 "Query Console",
@@ -2040,7 +2055,7 @@ internal sealed class TerminalGuiRunner
         };
 
         var selectionRows = new List<DatabaseSelectionRow>();
-        var databaseViewportHeight = Math.Min(10, Math.Max(4, server.Databases.Count + 1));
+        var databaseViewportHeight = Math.Clamp(server.Databases.Count + 1, 4, Math.Clamp(RequireApp().Screen.Height - 19, 4, 10));
         var dialogHeight = Math.Min(19 + databaseViewportHeight, 28);
         var result = ShowServerDialog(
             "Remove User",
@@ -2080,6 +2095,7 @@ internal sealed class TerminalGuiRunner
                         TabStop = TabBehavior.TabStop
                     };
                     databaseViewport.Add(checkBox);
+                    ScrollToFocus(databaseViewport, checkBox);
                     selectionRows.Add(new DatabaseSelectionRow(database.DatabaseName, checkBox));
                     currentY++;
                 }
@@ -2108,8 +2124,7 @@ internal sealed class TerminalGuiRunner
                     UserName = userName,
                     DatabaseNames = selectedDatabaseNames,
                     DatabaseName = selectedDatabaseNames.Count == 1 ? selectedDatabaseNames[0] : null,
-                    RemovalScope = removeServerLogin ? RemovalScope.Both : RemovalScope.Database,
-                    RemoveServerLogin = removeServerLogin
+                    RemovalScope = removeServerLogin ? RemovalScope.Both : RemovalScope.Database
                 }, _cancellationToken));
             });
 
@@ -2184,7 +2199,7 @@ internal sealed class TerminalGuiRunner
         var roleRows = new List<DatabaseRoleRow>();
         var supportsReadWriteRoles = SqlProviders.Normalize(server.Provider) == SqlProviders.SqlServer;
 
-        var matrixViewportHeight = Math.Min(10, Math.Max(5, server.Databases.Count + 1));
+        var matrixViewportHeight = Math.Clamp(server.Databases.Count + 1, 4, Math.Clamp(RequireApp().Screen.Height - 19, 4, 10));
         var dialogHeight = Math.Min((includePasswordField ? 19 : 18) + matrixViewportHeight, 30);
         var result = ShowServerDialog(
             title,
@@ -2261,6 +2276,10 @@ internal sealed class TerminalGuiRunner
                     rowY++;
                 }
 
+                foreach (var checkBox in matrixViewport.SubViews.OfType<CheckBox>())
+                {
+                    ScrollToFocus(matrixViewport, checkBox);
+                }
                 matrixFrame.Add(matrixViewport);
                 dialog.Add(matrixFrame);
             },
@@ -2299,13 +2318,7 @@ internal sealed class TerminalGuiRunner
     {
         var runButton = new Button { Text = primaryButtonText, IsDefault = true };
         var backButton = new Button { Text = backButtonText };
-        var dialog = new Dialog
-        {
-            Title = title,
-            Width = width,
-            Height = height,
-            TabStop = TabBehavior.TabGroup
-        };
+        var dialog = CreateDialog(title, width, height);
         ApplyTheme(dialog, TerminalThemeSurface.Dialog);
         buildBody(dialog);
         NormalizeBodyTabOrder(dialog);
@@ -2372,13 +2385,7 @@ internal sealed class TerminalGuiRunner
     {
         var primary = new Button { Text = runButtonText };
         var back = new Button { Text = backButtonText };
-        var dialog = new Dialog
-        {
-            Title = title,
-            Width = 76,
-            Height = 18,
-            TabStop = TabBehavior.TabGroup
-        };
+        var dialog = CreateDialog(title, 76, 18);
         ApplyTheme(dialog, TerminalThemeSurface.Dialog);
         dialog.Add(content);
         dialog.Buttons = [primary, back];
@@ -2411,13 +2418,7 @@ internal sealed class TerminalGuiRunner
     private void ShowTextDialog(string title, string text)
     {
         var closeButton = new Button { Text = "Close" };
-        var dialog = new Dialog
-        {
-            Title = title,
-            Width = 96,
-            Height = 24,
-            TabStop = TabBehavior.TabGroup
-        };
+        var dialog = CreateDialog(title, 96, 24);
         ApplyTheme(dialog, TerminalThemeSurface.Dialog);
         var textView = CreateSelectableReadOnlyTextView(text);
         textView.X = 0;
@@ -2449,13 +2450,7 @@ internal sealed class TerminalGuiRunner
         }
 
         var size = CalculateMessageDialogSize(text);
-        var dialog = new Dialog
-        {
-            Title = title,
-            Width = size.Width,
-            Height = size.Height,
-            TabStop = TabBehavior.TabGroup
-        };
+        var dialog = CreateDialog(title, size.Width, size.Height);
         ApplyTheme(dialog, surface);
         var textView = CreateSelectableReadOnlyTextView(text, wordWrap: true);
         textView.X = 0;
@@ -2610,13 +2605,7 @@ internal sealed class TerminalGuiRunner
         var showPasswordButton = new Button { Text = "Show Password" };
         var versionHistoryButton = new Button { Text = "See Version History" };
         var closeButton = new Button { Text = "Close" };
-        var dialog = new Dialog
-        {
-            Title = $"User Entry: {row.UserName}",
-            Width = 96,
-            Height = 18,
-            TabStop = TabBehavior.TabGroup
-        };
+        var dialog = CreateDialog($"User Entry: {row.UserName}", 96, 18);
         ApplyTheme(dialog, TerminalThemeSurface.Dialog);
 
         var textView = CreateSelectableReadOnlyTextView(details);
@@ -2719,13 +2708,7 @@ internal sealed class TerminalGuiRunner
 
         var versionHistoryButton = new Button { Text = "See Version History" };
         var closeButton = new Button { Text = "Close" };
-        var dialog = new Dialog
-        {
-            Title = $"Database Entry: {databaseName}",
-            Width = 96,
-            Height = 16,
-            TabStop = TabBehavior.TabGroup
-        };
+        var dialog = CreateDialog($"Database Entry: {databaseName}", 96, 16);
         ApplyTheme(dialog, TerminalThemeSurface.Dialog);
 
         var textView = CreateSelectableReadOnlyTextView(details);
@@ -2769,13 +2752,7 @@ internal sealed class TerminalGuiRunner
         var purgeOldButton = new Button { Text = "Purge Older" };
         var emptyButton = new Button { Text = "Empty Trash" };
         var closeButton = new Button { Text = "Back" };
-        var dialog = new Dialog
-        {
-            Title = "Trash Bin",
-            Width = 76,
-            Height = 18,
-            TabStop = TabBehavior.TabGroup
-        };
+        var dialog = CreateDialog("Trash Bin", 76, 18);
         ApplyTheme(dialog, TerminalThemeSurface.Dialog);
         dialog.Add(listView);
         dialog.Buttons = [openButton, purgeOldButton, emptyButton, closeButton];
@@ -2922,13 +2899,7 @@ internal sealed class TerminalGuiRunner
         var deleteButton = new Button { Text = "Delete Forever" };
         var versionHistoryButton = new Button { Text = "See Version History" };
         var closeButton = new Button { Text = "Close" };
-        var dialog = new Dialog
-        {
-            Title = $"Trash Entry: {entry.DisplayName}",
-            Width = 96,
-            Height = 20,
-            TabStop = TabBehavior.TabGroup
-        };
+        var dialog = CreateDialog($"Trash Entry: {entry.DisplayName}", 96, 20);
         ApplyTheme(dialog, TerminalThemeSurface.Dialog);
 
         var textView = CreateSelectableReadOnlyTextView(details);
@@ -3099,13 +3070,7 @@ internal sealed class TerminalGuiRunner
         string? value = null;
         var primary = new Button { Text = primaryButtonText };
         var back = new Button { Text = backButtonText };
-        var dialog = new Dialog
-        {
-            Title = title,
-            Width = 72,
-            Height = 10,
-            TabStop = TabBehavior.TabGroup
-        };
+        var dialog = CreateDialog(title, 72, 10);
         ApplyTheme(dialog, TerminalThemeSurface.Dialog);
         AddField(dialog, 1, label, field);
         dialog.Buttons = [primary, back];
@@ -3259,13 +3224,7 @@ internal sealed class TerminalGuiRunner
             return task.GetAwaiter().GetResult();
         }
 
-        var dialog = new Dialog
-        {
-            Title = title,
-            Width = 72,
-            Height = 8,
-            TabStop = TabBehavior.TabGroup
-        };
+        var dialog = CreateDialog(title, 72, 8);
         ApplyTheme(dialog, TerminalThemeSurface.Dialog);
         var messageLabel = new Label
         {
@@ -3775,6 +3734,17 @@ internal sealed class TerminalGuiRunner
     private static string BuildSqlServerConnectionTarget(string server, int? port)
         => ServerConnectionOptions.BuildSqlServerDataSource(server, port);
 
+    private static void ScrollToFocus(View viewport, View field)
+    {
+        field.HasFocusChanged += (_, _) =>
+        {
+            if (!field.HasFocus || viewport.Viewport.Height == 0) return;
+            var bounds = viewport.Viewport;
+            if (field.Frame.Top < bounds.Top) viewport.ScrollVertical(field.Frame.Top - bounds.Top);
+            else if (field.Frame.Bottom > bounds.Bottom) viewport.ScrollVertical(field.Frame.Bottom - bounds.Bottom);
+        };
+    }
+
     private static View CreateScrollableViewport(int viewportHeight, int contentHeight)
     {
         var viewport = new View
@@ -3806,20 +3776,7 @@ internal sealed class TerminalGuiRunner
     }
 
     private static int? ParseOptionalPort(TextField field)
-    {
-        var text = GetText(field);
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return null;
-        }
-
-        if (!int.TryParse(text, out var port) || port <= 0)
-        {
-            throw new UserInputException("Port must be a positive integer.");
-        }
-
-        return port;
-    }
+        => SqlProviders.ParsePort(GetText(field));
 
     private static int? ParseOptionalPositiveInteger(TextField field, string error)
     {

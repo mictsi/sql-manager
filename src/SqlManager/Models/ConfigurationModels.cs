@@ -9,6 +9,17 @@ internal static class SqlProviders
     public const string PostgreSql = "postgresql";
     public const string MySql = "mysql";
 
+    public static int? ParsePort(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        return ValidatePort(int.TryParse(value, out var port) ? port : 0);
+    }
+
+    public static int? ValidatePort(int? port)
+        => port is < 1 or > 65535
+            ? throw new UserInputException("Port must be a whole number between 1 and 65535.")
+            : port;
+
     public static string Normalize(string? value)
         => string.IsNullOrWhiteSpace(value)
             ? SqlServer
@@ -197,6 +208,31 @@ internal sealed record ResolvedServerContext(
 
 internal static class ServerConnections
 {
+    // Include the effective target as well as history so hand-edited and legacy
+    // configurations (which have no persistent entry ID yet) also detect changes.
+    public static string GetTargetRevision(ServerConfig server)
+        => System.Text.Json.JsonSerializer.Serialize(new
+        {
+            entryId = server.HasTransientEntryId ? null : server.EntryId,
+            version = server.VersionHistory.LastOrDefault()?.VersionNumber,
+            server.ServerIdentifier,
+            server.Provider,
+            server.ServerName,
+            server.Port,
+            server.AdminDatabase,
+            server.AdminUsername
+        });
+
+    public const string TargetChangedMessage = "Connection changed. Refresh and confirm the target before continuing.";
+
+    public static void CheckTarget(ServerConfig? server, string? expectedRevision)
+    {
+        if (expectedRevision is not null && (server is null || GetTargetRevision(server) != expectedRevision))
+        {
+            throw new UserInputException(TargetChangedMessage);
+        }
+    }
+
     public static string GetIdentifier(ServerConfig server)
         => string.IsNullOrWhiteSpace(server.ServerIdentifier)
             ? string.Empty

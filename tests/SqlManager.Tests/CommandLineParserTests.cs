@@ -2,6 +2,54 @@ namespace SqlManager.Tests;
 
 public sealed class CommandLineParserTests
 {
+    [Theory]
+    [InlineData("0", false)]
+    [InlineData("1", true)]
+    [InlineData("65535", true)]
+    [InlineData("65536", false)]
+    [InlineData("70000", false)]
+    [InlineData("1.5", false)]
+    [InlineData("", true)]
+    public void ConnectionPortIsBlankOrInRange(string value, bool valid)
+    {
+        var parsed = CommandLineParser.Parse(["edit-server", "--port", value], "config.json");
+
+        Assert.Equal(valid, parsed.Succeeded);
+        if (valid)
+        {
+            Assert.Equal(value == "" ? null : int.Parse(value), parsed.Value!.Options.Port);
+            Assert.Equal(value == "", parsed.Value!.Options.ResetPort);
+        }
+    }
+
+    [Theory]
+    [InlineData("remove-user", false)]
+    [InlineData("remove-user --remove-server-login false", false)]
+    [InlineData("remove-user --remove-server-login", true)]
+    [InlineData("remove-user --removal-scope Server", true)]
+    [InlineData("remove-user --removal-scope Both", true)]
+    public void RemovingALoginRequiresAnExplicitRequest(string args, bool removeLogin)
+    {
+        var parsed = CommandLineParser.Parse(args.Split(' '), "config.json");
+
+        Assert.True(parsed.Succeeded, parsed.Message);
+        Assert.Equal(removeLogin, parsed.Value!.Options.RemoveServerLogin);
+    }
+
+    [Theory]
+    [InlineData("--removal-scope Both --remove-server-login false")]
+    [InlineData("--removal-scope Server --remove-server-login false")]
+    [InlineData("--removal-scope Database --remove-server-login true")]
+    [InlineData("--remove-server-login false --remove-server-login")]
+    [InlineData("--removal-scope Database --removal-scope Server")]
+    public void ContradictoryRemovalOptionsFailParsing(string args)
+    {
+        var parsed = CommandLineParser.Parse(["remove-user", .. args.Split(' ')], "config.json");
+
+        Assert.False(parsed.Succeeded);
+        Assert.Equal(2, parsed.ExitCode);
+    }
+
     [Fact]
     public void Parse_AllowsGlobalFlagsBeforeTheCommand()
     {
@@ -106,7 +154,7 @@ public sealed class CommandLineParserTests
 
         Assert.False(result.Succeeded);
         Assert.Equal(2, result.ExitCode);
-        Assert.Contains("Port must be a positive integer.", result.Message);
+        Assert.Contains("Port must be a whole number between 1 and 65535.", result.Message);
     }
 
     [Fact]

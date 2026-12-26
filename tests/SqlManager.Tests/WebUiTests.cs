@@ -660,6 +660,9 @@ public sealed class WebUiConnectionAndBackupTests
                 Assert.Equal(SqlProviders.GetDefaultPort(name), provider.GetProperty("defaultPort").GetInt32());
                 Assert.Equal(SqlProviders.GetDefaultAdminDatabase(name), provider.GetProperty("defaultAdminDatabase").GetString());
 
+                string[] expectedRoles = name == SqlProviders.SqlServer ? ["db_owner", "db_datareader", "db_datawriter"] : ["db_owner"];
+                Assert.Equal(expectedRoles, provider.GetProperty("roles").EnumerateArray().Select(role => role.GetString()));
+
                 var security = provider.GetProperty("security");
                 Assert.NotEmpty(security.GetProperty("field").GetString()!);
                 Assert.True(security.GetProperty("choices").GetArrayLength() > 0);
@@ -683,6 +686,19 @@ public sealed class WebUiConnectionAndBackupTests
                 .First(provider => provider.GetProperty("name").GetString() == SqlProviders.MySql)
                 .GetProperty("toggles");
             Assert.Equal(2, toggles.GetArrayLength());
+        });
+
+    [Theory]
+    [InlineData("""{"serverIdentifier":"1","query":"SELECT 1","databaseName":"postgres"}""")]
+    [InlineData("""{"serverIdentifier":"1","query":"SELECT 1","targetRevision":"old"}""")]
+    [InlineData("""{"databaseName":"postgres","query":"SELECT 1","targetRevision":"old"}""")]
+    public Task BrowserQueriesRequireACompleteTarget(string body)
+        => WithEndpointsAsync(async (endpoints, _, cancellationToken) =>
+        {
+            var (status, result, _) = await endpoints.DispatchAsync("/api/query", "POST", body, cancellationToken);
+
+            Assert.Equal(400, status);
+            Assert.Equal(2, result.ExitCode);
         });
 
     [Fact]

@@ -36,6 +36,7 @@ internal static class ResultPayloads
             displayName = SqlProviders.GetDisplayName(normalized),
             defaultPort = SqlProviders.GetDefaultPort(normalized),
             defaultAdminDatabase = SqlProviders.GetDefaultAdminDatabase(normalized),
+            roles = SqlManagerService.GetManagedRoles(normalized),
             security = BuildSecurityPayload(normalized),
             toggles = BuildTogglePayload(normalized)
         };
@@ -144,7 +145,7 @@ internal static class ResultPayloads
     public static object BuildUsersPayload(IReadOnlyList<DatabaseUserRow> rows)
         => new { users = rows.Select(row => new { row.UserName, row.LoginName, row.Roles }).ToList() };
 
-    public static object BuildConfigPayload(SqlManagerConfig config, string configPath)
+    public static object BuildConfigPayload(SqlManagerConfig config, string configPath, bool includeTargetRevision = false)
         => new
         {
             configPath,
@@ -160,6 +161,7 @@ internal static class ResultPayloads
             servers = config.Servers.Select(server => new
             {
                 serverIdentifier = ServerConnections.GetIdentifier(server),
+                targetRevision = includeTargetRevision ? ServerConnections.GetTargetRevision(server) : null,
                 caseSensitiveDatabaseNames = server.DatabaseNameComparer == StringComparer.Ordinal,
                 entryId = server.HasTransientEntryId ? null : server.EntryId,
                 version = server.VersionHistory.LastOrDefault()?.VersionNumber,

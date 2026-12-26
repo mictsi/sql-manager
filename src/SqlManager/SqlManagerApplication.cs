@@ -18,7 +18,7 @@ internal sealed class SqlManagerApplication
         var parseResult = CommandLineParser.Parse(args, defaultConfigPath);
         if (!parseResult.Succeeded || parseResult.Value is null)
         {
-            if (RequestedJsonOutput(args))
+            if (CommandLineParser.RequestedJsonOutput(args))
             {
                 _ui.RenderJson(parseResult);
                 return parseResult.ExitCode;
@@ -32,6 +32,30 @@ internal sealed class SqlManagerApplication
         var parsed = parseResult.Value;
         var command = parsed.Command == CommandKind.Launcher ? ResolveLaunchMode() : parsed.Command;
         parsed.Options.Command = command;
+
+        if (parsed.Options.OutputFormat == OutputFormat.Json)
+        {
+            var version = AppVersion.DisplayVersion;
+            if (command == CommandKind.Help)
+            {
+                _ui.RenderJson(OperationResult.Success("Command help."), new
+                {
+                    version, defaultConfigPath, commands = HelpContent.GetCommandLines(), notes = HelpContent.GetNoteLines()
+                });
+                return 0;
+            }
+
+            if (command == CommandKind.Version)
+            {
+                _ui.RenderJson(OperationResult.Success($"sql-manager {version}"), new { version });
+                return 0;
+            }
+
+            if (command is CommandKind.Tui or CommandKind.WebUi)
+            {
+                return RenderResult(OperationResult.Failure("Interactive modes do not support JSON output.", 2), parsed.Options);
+            }
+        }
 
         if (command == CommandKind.Help)
         {
@@ -70,7 +94,14 @@ internal sealed class SqlManagerApplication
             return await webUi.RunAsync(cancellationToken);
         }
 
-        return await RunCommandAsync(parsed.Options, cancellationToken);
+        try
+        {
+            return await RunCommandAsync(parsed.Options, cancellationToken);
+        }
+        catch (UserInputException exception)
+        {
+            return RenderResult(OperationResult.Failure(exception.Message, 2), parsed.Options);
+        }
     }
 
     /// <summary>
@@ -344,7 +375,7 @@ internal sealed class SqlManagerApplication
             options.ConnectionTimeoutSeconds,
             options.CommandTimeoutSeconds,
             options.EncryptionPassword,
-            cancellationToken, preserveOmittedSettings: true);
+            cancellationToken, preserveOmittedSettings: true, resetPort: options.ResetPort);
 
     /// <summary>
     /// Text mode prints the message unless <c>--quiet</c> asked for silence; failures always
@@ -387,11 +418,6 @@ internal sealed class SqlManagerApplication
         return result.ExitCode;
     }
 
-
-    private static bool RequestedJsonOutput(string[] args)
-        => args.Any(argument => argument.Equals("--json", StringComparison.OrdinalIgnoreCase)
-            || argument.Equals("-json", StringComparison.OrdinalIgnoreCase)
-            || argument.Equals("/json", StringComparison.OrdinalIgnoreCase));
 
     private static string RequireTrashId(CommandOptions options)
         => string.IsNullOrWhiteSpace(options.TrashId)
@@ -1862,7 +1888,7 @@ internal sealed class SqlManagerApplication
         {
             PromptNavigation.Back => PromptResponse<RemovalScope>.Back(),
             PromptNavigation.Cancel => PromptResponse<RemovalScope>.Cancel(),
-            _ => PromptResponse<RemovalScope>.Submitted(ParseScope(response.Value ?? nameof(RemovalScope.Both)))
+            _ => PromptResponse<RemovalScope>.Submitted(ParseScope(response.Value ?? nameof(RemovalScope.Database)))
         };
     }
 
@@ -1925,6 +1951,6 @@ internal sealed class SqlManagerApplication
     }
 
     private static RemovalScope ParseScope(string value)
-        => Enum.TryParse<RemovalScope>(value, true, out var scope) ? scope : RemovalScope.Both;
+        => Enum.TryParse<RemovalScope>(value, true, out var scope) ? scope : RemovalScope.Database;
 }
 

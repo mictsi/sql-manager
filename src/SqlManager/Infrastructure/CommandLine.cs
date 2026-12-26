@@ -66,6 +66,7 @@ internal sealed class CommandOptions
     public string? ServerName { get; set; }
     public string? Provider { get; set; }
     public int? Port { get; set; }
+    public bool ResetPort { get; set; }
     public string? AdminDatabase { get; set; }
     public string? AdminUsername { get; set; }
     public string? AdminPassword { get; set; }
@@ -96,8 +97,9 @@ internal sealed class CommandOptions
     public bool OpenBrowser { get; set; } = true;
     public OutputFormat OutputFormat { get; set; } = OutputFormat.Text;
     public bool Quiet { get; set; }
-    public RemovalScope RemovalScope { get; set; } = RemovalScope.Both;
-    public bool RemoveServerLogin { get; set; }
+    public RemovalScope RemovalScope { get; set; } = RemovalScope.Database;
+    public string? ExpectedTargetRevision { get; set; }
+    public bool RemoveServerLogin => RemovalScope is RemovalScope.Server or RemovalScope.Both;
     public bool NonInteractive { get; set; }
 }
 
@@ -203,9 +205,10 @@ internal static class CommandLineParser
             var configPath = GetSingleOrDefault(optionMap, defaultConfigPath, "configpath", "config") ?? defaultConfigPath;
             var roles = ParseRoles(optionMap);
             var databaseNames = ParseDatabaseNames(optionMap);
-            var removalScope = ParseRemovalScope(GetSingleOrDefault(optionMap, "Both", "removalscope"));
+            var removeLogin = GetBooleanOption(optionMap, "removeserverlogin");
+            var removalScope = ParseRemovalScope(GetSingleOrDefault(optionMap, null, "removalscope"), removeLogin);
             var provider = ParseProvider(GetSingleOrDefault(optionMap, null, "provider", "serverprovider"));
-            var port = ParseNullableInt(GetSingleOrDefault(optionMap, null, "port"), "Port must be a positive integer.");
+            var port = SqlProviders.ParsePort(GetSingleOrDefault(optionMap, null, "port"));
             var connectionTimeout = ParseNullableInt(GetSingleOrDefault(optionMap, null, "connectiontimeout", "timeout"), "Connection timeout must be a positive integer.");
             var commandTimeout = ParseNullableInt(GetSingleOrDefault(optionMap, null, "commandtimeout"), "Command timeout must be a positive integer.");
             var pooling = GetBooleanOption(optionMap, "pooling");
@@ -219,7 +222,6 @@ internal static class CommandLineParser
             }
 
             var purgeAll = GetBooleanOption(optionMap, "all", "alltrash", "emptytrash");
-            var removeLogin = GetBooleanOption(optionMap, "removeserverlogin");
             var olderThanDays = ParseNullableInt(GetSingleOrDefault(optionMap, null, "olderthandays", "olderthan"), "OlderThanDays must be a positive integer.");
             var trashRetentionDays = ParseNullableNonNegativeInt(GetSingleOrDefault(optionMap, null, "retentiondays", "trashretentiondays", "retention"), "RetentionDays cannot be negative.");
             var outputFormat = ParseOutputFormat(optionMap);
@@ -237,6 +239,7 @@ internal static class CommandLineParser
                     ServerName = GetSingleOrDefault(optionMap, null, "servername", "server"),
                     Provider = provider,
                     Port = port,
+                    ResetPort = port is null && optionMap.ContainsKey("port"),
                     AdminDatabase = GetSingleOrDefault(optionMap, null, "admindatabase", "maintenanceDatabase", "maintenanceDb"),
                     AdminUsername = GetSingleOrDefault(optionMap, null, "adminusername", "adminuser", "sqladmin"),
                     AdminPassword = GetSingleOrDefault(optionMap, null, "adminpassword"),
@@ -267,7 +270,6 @@ internal static class CommandLineParser
                     OutputFormat = outputFormat,
                     Quiet = GetBooleanOption(optionMap, "quiet") == true,
                     RemovalScope = removalScope,
-                    RemoveServerLogin = removeLogin ?? false,
                     NonInteractive = GetBooleanOption(optionMap, "noninteractive") == true || outputFormat == OutputFormat.Json
                 }
             };
@@ -331,6 +333,10 @@ internal static class CommandLineParser
             optionMap[key] = values;
         }
 
+        if ((key is "removeserverlogin" or "removalscope") && values.Count > 0)
+        {
+            throw new InvalidOperationException($"Specify '{name}' only once.");
+        }
         values.Add(value);
     }
 
@@ -457,6 +463,25 @@ internal static class CommandLineParser
             .AsReadOnly();
     }
 
+    // A parse error can occur before the output switch is processed.
+    internal static bool RequestedJsonOutput(string[] args)
+    {
+        for (var index = 0; index < args.Length; index++)
+        {
+            if (!IsOptionToken(args[index])) continue;
+            var parts = args[index].TrimStart('-', '/').Split('=', 2);
+            var key = NormalizeKey(parts[0]);
+            var value = parts.Length == 2 ? parts[1] : args.ElementAtOrDefault(index + 1);
+            if ((key == "json" && ParseBooleanLiteral(value) != false)
+                || ((key is "output" or "outputformat" or "format") && string.Equals(value, "json", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static OutputFormat ParseOutputFormat(IReadOnlyDictionary<string, List<string>> optionMap)
     {
         if (GetBooleanOption(optionMap, "json") == true)
@@ -534,20 +559,26 @@ internal static class CommandLineParser
         return assignments.AsReadOnly();
     }
 
-    private static RemovalScope ParseRemovalScope(string? rawScope)
+    internal static RemovalScope ParseRemovalScope(string? rawScope, bool? removeLogin)
     {
         if (string.IsNullOrWhiteSpace(rawScope))
         {
-            return RemovalScope.Both;
+            return removeLogin == true ? RemovalScope.Both : RemovalScope.Database;
         }
 
-        return NormalizeKey(rawScope) switch
+        var scope = NormalizeKey(rawScope) switch
         {
             "database" => RemovalScope.Database,
             "server" => RemovalScope.Server,
             "both" => RemovalScope.Both,
-            _ => throw new InvalidOperationException("RemovalScope must be Database, Server, or Both.")
+            _ => throw new UserInputException("RemovalScope must be Database, Server, or Both.")
         };
+        if (removeLogin.HasValue && removeLogin.Value != (scope != RemovalScope.Database))
+        {
+            throw new UserInputException("--remove-server-login conflicts with the requested removal scope.");
+        }
+
+        return scope;
     }
 
     private static string? ParseProvider(string? rawProvider)
